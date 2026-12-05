@@ -94,11 +94,13 @@ for _b in (str(CFG.get("hf_mirror", "")).rstrip("/"), "https://hf-mirror.com", "
 
 PENDING_META: dict[str, dict[str, Any]] = {}
 MOSS_SYNC_LOCK = asyncio.Lock()
+TAG_SYNC_LOCK = asyncio.Lock()
 MOSS_THUMB_SEM = asyncio.Semaphore(6)
 MOSS_SYNC_STATE: dict[str, Any] = {"running": False, "lastError": "", "lastSyncedAt": 0, "source": ""}
 TAG_INDEX = TagIndex(
     zh_yaml_path=str(CFG.get("tag_zh_yaml") or (DATA_DIR / "zh_CN.yaml")),
     danbooru_csv_path=str(CFG.get("tag_danbooru_csv") or (DATA_DIR / "danbooru_2025.csv")),
+    supermarket_gz_path=str(DATA_DIR / "danbooru_supermarket.json.gz"),
 )
 MOSS_CATALOG = MossCharacterCatalog()
 
@@ -537,10 +539,7 @@ async def handle_bootstrap(request: web.Request) -> web.Response:
             "favorites": favorites,
             "mossFavorites": moss_favorites,
             "history": history[:40],
-            "tagStats": {
-                "categoriesCount": len(TAG_INDEX.categories),
-                "danbooruCount": TAG_INDEX.total_danbooru,
-            },
+            "tagStats": TAG_INDEX.stats(),
             "mossCatalogStats": {
                 "loaded": MOSS_CATALOG.loaded,
                 "totalCharacters": MOSS_CATALOG.total_characters,
@@ -575,19 +574,49 @@ async def handle_lora_preview(request: web.Request) -> web.StreamResponse:
 
 async def handle_tags_categories(request: web.Request) -> web.Response:
     TAG_INDEX.load()
+    stats = TAG_INDEX.stats()
     if request.query.get("lite") == "1":
         return web.json_response(
             {
                 "categories": TAG_INDEX.tree(),
                 "totalDanbooru": TAG_INDEX.total_danbooru,
+                "stats": stats,
             }
         )
     return web.json_response(
         {
             "categories": TAG_INDEX.categories,
             "totalDanbooru": TAG_INDEX.total_danbooru,
+            "stats": stats,
         }
     )
+
+
+async def handle_tags_sync(request: web.Request) -> web.Response:
+    if TAG_SYNC_LOCK.locked():
+        return web.json_response({"error": "全量词库正在同步中，请稍候..."}, status=409)
+    async with TAG_SYNC_LOCK:
+        try:
+            import importlib.util
+
+            script_path = BASE_DIR / "scripts" / "sync_danbooru_tags.py"
+            spec = importlib.util.spec_from_file_location("sync_danbooru_tags", str(script_path))
+            if spec is None or spec.loader is None:
+                raise RuntimeError("sync_danbooru_tags.py not found")
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            summary = await asyncio.to_thread(mod.sync_danbooru_supermarket)
+            await asyncio.to_thread(TAG_INDEX.reload)
+            return web.json_response(
+                {
+                    "ok": True,
+                    "summary": summary,
+                    "categories": TAG_INDEX.tree(),
+                    "stats": TAG_INDEX.stats(),
+                }
+            )
+        except Exception as exc:
+            return web.json_response({"error": f"全量词库同步失败：{exc}"}, status=502)
 
 
 async def handle_tags_items(request: web.Request) -> web.Response:
@@ -1156,6 +1185,7 @@ def create_app() -> web.Application:
     app.router.add_get("/api/bootstrap", handle_bootstrap)
     app.router.add_get("/api/lora-preview", handle_lora_preview)
     app.router.add_get("/api/tags/categories", handle_tags_categories)
+    app.router.add_post("/api/tags/sync", handle_tags_sync)
     app.router.add_get("/api/tags/items", handle_tags_items)
     app.router.add_get("/api/tags/search", handle_tags_search)
     app.router.add_post("/api/tags/favorites", handle_save_favorites)

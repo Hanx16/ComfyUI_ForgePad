@@ -1249,7 +1249,9 @@
         try {
           const data = await api("/api/tags/categories?lite=1");
           state.tagCategories = data.categories || [];
+          state.tagStats = data.stats || null;
           state.tagLoaded = true;
+          updateAnimaTagStatsBadge();
           if (state.tagCategories.length) {
             state.tagAisle = state.tagCategories[0].id;
             state.tagSubcat = state.tagCategories[0].subcats?.[0]?.id || "all";
@@ -1434,18 +1436,68 @@
     renderAnimaTagCart();
   }
 
+  function updateAnimaTagStatsBadge() {
+    const badge = $("tag-db-stats-badge");
+    if (!badge) return;
+    const s = state.tagStats;
+    if (!s) {
+      badge.textContent = "本地词库";
+      return;
+    }
+    const label = s.supermarketLoaded ? "全量词库" : "基础词库";
+    badge.textContent = `${label} · ${s.categoriesCount} 类 · ${(s.uniqueZhTags || 0).toLocaleString()} 中文词条`;
+  }
+
+  async function syncAnimaTagDb() {
+    if (state.tagSyncing) return;
+    state.tagSyncing = true;
+    const btn = $("btn-sync-tag-db");
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "同步中(约20-35s)...";
+    }
+    toast("正在拉取并编译全量 Danbooru 中文词库（10万+ 词条），请稍候...");
+    try {
+      const res = await api("/api/tags/sync", { method: "POST", timeoutMs: 120000 });
+      state.tagCategories = res.categories || [];
+      state.tagStats = res.stats || null;
+      state.tagLoaded = true;
+      updateAnimaTagStatsBadge();
+      if (state.tagCategories.length) {
+        state.tagAisle = state.tagCategories[0].id;
+        state.tagSubcat = state.tagCategories[0].subcats?.[0]?.id || "all";
+      }
+      renderAnimaTagChrome();
+      await loadAnimaTagPage(false);
+      toast(`全量词库已更新：${(res.stats?.uniqueZhTags || 0).toLocaleString()} 中文词条 / ${res.stats?.categoriesCount || 0} 大类`);
+    } catch (e) {
+      toast(`词库同步失败：${e.message}`);
+    } finally {
+      state.tagSyncing = false;
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "拉取 / 更新全量词库";
+      }
+    }
+  }
+
   function makeTagCardHtml(t, selectedSet, favSet) {
     const disp = formatAnimaTag(t.en);
     const picked = selectedSet.has(disp.toLowerCase());
     const starred = favSet.has(t.en);
-    return `<div class="tag-card ${picked ? "picked" : ""}" data-card-en="${escapeAttr(t.en)}">
+    const noteHtml = t.note
+      ? `<div class="text-xs muted truncate" style="margin-top:2px;font-size:11px;" title="${escapeAttr(t.note)}">${escapeHtml(t.note)}</div>`
+      : "";
+    const metaParts = [t.source || t.subName || "", t.count || ""].filter(Boolean);
+    return `<div class="tag-card ${picked ? "picked" : ""}" data-card-en="${escapeAttr(t.en)}"${t.note ? ` title="${escapeAttr(t.note)}"` : ""}>
       <button type="button" data-tpick="${escapeAttr(t.en)}" data-tfb="${t.route || "character"}" style="text-align:left;padding-right:24px;">
         <div class="text-xs truncate" style="font-weight:700;">${escapeHtml(t.zh)}</div>
         <div class="text-xs mono truncate" style="opacity:0.82;margin-top:2px;">${escapeHtml(disp)}</div>
+        ${noteHtml}
       </button>
       <button type="button" data-tstar="${escapeAttr(t.en)}" class="star-btn ${starred ? "starred" : ""}">${starred ? "★" : "☆"}</button>
       <div class="row-between text-xs" style="opacity:0.72;">
-        <span class="mono truncate">${escapeHtml(t.subName || t.count || "")}</span>
+        <span class="mono truncate">${escapeHtml(metaParts.join(" · "))}</span>
         <span class="tag-state-lbl">${picked ? "✓ 已选" : "+ 加入"}</span>
       </div>
     </div>`;
@@ -1455,7 +1507,11 @@
     if (state.tagSearch.trim()) {
       renderAnimaTagGrid(state.tagSearchHits, `检索结果 (${state.tagSearchHits.length})`, false, false);
       $("tag-aisle-title").textContent = `全库检索：“${state.tagSearch.trim()}”`;
-      $("tag-aisle-sub").textContent = `已从本机 11 类中文词表 + 188,402 条 Danbooru 2025 匹配 ${state.tagSearchHits.length} 项`;
+      const s = state.tagStats;
+      const scopeDesc = s
+        ? `${(s.uniqueZhTags || 0).toLocaleString()} 条精校中文词条 + ${(s.danbooruCount || 0).toLocaleString()} 条 Danbooru 索引`
+        : "全量中英词库";
+      $("tag-aisle-sub").textContent = `已从 ${scopeDesc} 匹配 ${state.tagSearchHits.length} 项（支持中文俗称与别名）`;
       return;
     }
 
@@ -2332,6 +2388,8 @@
       }, 200);
     };
     $("tag-space-toggle").onchange = (e) => { state.tagConvertSpaces = e.target.checked; loadAnimaTagPage(false); };
+    const syncTagBtn = $("btn-sync-tag-db");
+    if (syncTagBtn) syncTagBtn.onclick = () => syncAnimaTagDb();
 
     // MOSS Character Shop Search & Filters
     let mossDebounce = null;
