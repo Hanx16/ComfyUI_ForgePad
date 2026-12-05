@@ -693,10 +693,42 @@ async def handle_ws_proxy(request: web.Request) -> web.WebSocketResponse:
     return ws_browser
 
 
+async def _watch_parent_pid(parent_pid: int) -> None:
+    """Exit cleanly if the parent launcher process (e.g. ComfyUI) terminates."""
+    import ctypes
+
+    def is_alive(pid: int) -> bool:
+        if os.name == "nt":
+            PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+            STILL_ACTIVE = 259
+            handle = ctypes.windll.kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+            if not handle:
+                return False
+            try:
+                code = ctypes.c_ulong()
+                ok = ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(code))
+                return bool(ok and code.value == STILL_ACTIVE)
+            finally:
+                ctypes.windll.kernel32.CloseHandle(handle)
+        try:
+            os.kill(pid, 0)
+            return True
+        except OSError:
+            return False
+
+    while True:
+        await asyncio.sleep(2.0)
+        if not is_alive(parent_pid):
+            os._exit(0)
+
+
 async def on_startup(app: web.Application) -> None:
     app["http"] = aiohttp.ClientSession()
     asyncio.create_task(asyncio.to_thread(TAG_INDEX.load))
     asyncio.create_task(asyncio.to_thread(MOSS_CATALOG.load))
+    parent_pid_str = os.environ.get("FORGEPAD_PARENT_PID", "").strip()
+    if parent_pid_str.isdigit():
+        asyncio.create_task(_watch_parent_pid(int(parent_pid_str)))
 
 
 async def on_cleanup(app: web.Application) -> None:
