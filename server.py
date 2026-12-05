@@ -80,7 +80,11 @@ MOSS_THUMB_CACHE = DATA_DIR / "moss_thumbs"
 MOSS_THUMB_CACHE.mkdir(parents=True, exist_ok=True)
 LOCAL_THUMB_CACHE = DATA_DIR / "local_thumbs"
 LOCAL_THUMB_CACHE.mkdir(parents=True, exist_ok=True)
-HF_SPACE_BASE = str(CFG.get("hf_mirror", "https://huggingface.co")).rstrip("/") + "/spaces/hide1/MOSS-Image-Character-Catalog/resolve/main"
+HF_DATASET_BASE = str(CFG.get("hf_mirror", "https://huggingface.co")).rstrip("/") + "/datasets/hide1/MOSS-Image-Character-Catalog/resolve/main"
+HF_FALLBACK_BASES = []
+for _b in (str(CFG.get("hf_mirror", "")).rstrip("/"), "https://hf-mirror.com", "https://huggingface.co"):
+    if _b and _b not in HF_FALLBACK_BASES:
+        HF_FALLBACK_BASES.append(_b)
 
 PENDING_META: dict[str, dict[str, Any]] = {}
 MOSS_SYNC_LOCK = asyncio.Lock()
@@ -572,25 +576,43 @@ async def handle_moss_catalog_thumb(request: web.Request) -> web.StreamResponse:
     rel = request.query.get("path", "").lstrip("/")
     if not rel or ".." in rel or not rel.startswith(("thumbnails/", "images/")):
         raise web.HTTPBadRequest()
-    safe_name = rel.replace("/", "_")
-    cached = MOSS_THUMB_CACHE / safe_name
+    # Shard cache by subdirectory (e.g. thumbnails/89/xxx.webp -> moss_thumbs/89/xxx.webp)
+    parts = Path(rel).parts
+    if len(parts) >= 3:
+        cached = MOSS_THUMB_CACHE / parts[-2] / parts[-1]
+    else:
+        cached = MOSS_THUMB_CACHE / rel.replace("/", "_")
     if cached.is_file():
         return web.FileResponse(cached, headers={"Cache-Control": "public, max-age=604800"})
+
     session: aiohttp.ClientSession = request.app["http"]
     try:
         async with MOSS_THUMB_SEM:
             if cached.is_file():
                 return web.FileResponse(cached, headers={"Cache-Control": "public, max-age=604800"})
-            async with session.get(
-                f"{HF_SPACE_BASE}/{rel}",
-                timeout=aiohttp.ClientTimeout(total=12.0),
-                headers={"User-Agent": "Mozilla/5.0"},
-            ) as resp:
-                if resp.status != 200:
-                    raise web.HTTPNotFound()
-                data = await resp.read()
-                await asyncio.to_thread(cached.write_bytes, data)
-                return web.Response(body=data, content_type="image/webp", headers={"Cache-Control": "public, max-age=604800"})
+            for base in HF_FALLBACK_BASES:
+                url = f"{base}/datasets/hide1/MOSS-Image-Character-Catalog/resolve/main/{rel}"
+                try:
+                    async with session.get(
+                        url,
+                        timeout=aiohttp.ClientTimeout(total=12.0),
+                        headers={"User-Agent": "Mozilla/5.0"},
+                    ) as resp:
+                        if resp.status != 200:
+                            continue
+                        data = await resp.read()
+                        cached.parent.mkdir(parents=True, exist_ok=True)
+                        await asyncio.to_thread(cached.write_bytes, data)
+                        return web.Response(
+                            body=data,
+                            content_type="image/webp",
+                            headers={"Cache-Control": "public, max-age=604800"},
+                        )
+                except (asyncio.CancelledError, ConnectionResetError):
+                    return web.Response(status=499)
+                except Exception:
+                    continue
+            raise web.HTTPNotFound()
     except web.HTTPException:
         raise
     except (asyncio.CancelledError, ConnectionResetError):
