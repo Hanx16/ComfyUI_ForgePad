@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import io
 import json
 import os
@@ -77,10 +78,13 @@ MOSS_FAVORITES_FILE = DATA_DIR / "moss_favorites.json"
 HISTORY_FILE = DATA_DIR / "history.json"
 MOSS_THUMB_CACHE = DATA_DIR / "moss_thumbs"
 MOSS_THUMB_CACHE.mkdir(parents=True, exist_ok=True)
+LOCAL_THUMB_CACHE = DATA_DIR / "local_thumbs"
+LOCAL_THUMB_CACHE.mkdir(parents=True, exist_ok=True)
 HF_SPACE_BASE = str(CFG.get("hf_mirror", "https://huggingface.co")).rstrip("/") + "/spaces/hide1/MOSS-Image-Character-Catalog/resolve/main"
 
 PENDING_META: dict[str, dict[str, Any]] = {}
 MOSS_SYNC_LOCK = asyncio.Lock()
+MOSS_THUMB_SEM = asyncio.Semaphore(6)
 MOSS_SYNC_STATE: dict[str, Any] = {"running": False, "lastError": "", "lastSyncedAt": 0, "source": ""}
 TAG_INDEX = TagIndex(
     zh_yaml_path=str(CFG.get("tag_zh_yaml") or (DATA_DIR / "zh_CN.yaml")),
@@ -117,6 +121,19 @@ def strip_png_metadata_bytes(raw_bytes: bytes) -> bytes:
             img.convert("RGB").save(out, format="JPEG", quality=95)
         else:
             img.save(out, format="PNG", pnginfo=PngImagePlugin.PngInfo())
+        return out.getvalue()
+
+
+def make_webp_thumb_bytes(raw_bytes: bytes, max_dim: int = 240) -> bytes:
+    """Create a compact WebP thumbnail to drastically cut iPad bandwidth and RAM."""
+    max_dim = max(96, min(512, int(max_dim)))
+    with Image.open(io.BytesIO(raw_bytes)) as img:
+        img.load()
+        if img.mode not in ("RGB", "RGBA"):
+            img = img.convert("RGB")
+        img.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
+        out = io.BytesIO()
+        img.save(out, format="WEBP", quality=82, method=4)
         return out.getvalue()
 
 
@@ -371,17 +388,59 @@ async def handle_lora_preview(request: web.Request) -> web.StreamResponse:
     target = (loras_root / rel).with_suffix(".preview.png").resolve()
     if not str(target).startswith(str(loras_root)) or not target.is_file():
         raise web.HTTPNotFound()
-    return web.FileResponse(target)
+
+    thumb_dim = request.query.get("thumb", "")
+    if thumb_dim.isdigit():
+        dim = max(96, min(480, int(thumb_dim)))
+        key = hashlib.sha1(f"lora:{rel}:{target.stat().st_mtime_ns}:{dim}".encode()).hexdigest()
+        cached = LOCAL_THUMB_CACHE / f"{key}.webp"
+        if not cached.is_file():
+            raw = await asyncio.to_thread(target.read_bytes)
+            wb = await asyncio.to_thread(make_webp_thumb_bytes, raw, dim)
+            await asyncio.to_thread(cached.write_bytes, wb)
+        return web.FileResponse(cached, headers={"Cache-Control": "public, max-age=604800"})
+
+    return web.FileResponse(target, headers={"Cache-Control": "public, max-age=86400"})
 
 
 async def handle_tags_categories(request: web.Request) -> web.Response:
     TAG_INDEX.load()
+    if request.query.get("lite") == "1":
+        return web.json_response(
+            {
+                "categories": TAG_INDEX.tree(),
+                "totalDanbooru": TAG_INDEX.total_danbooru,
+            }
+        )
     return web.json_response(
         {
             "categories": TAG_INDEX.categories,
             "totalDanbooru": TAG_INDEX.total_danbooru,
         }
     )
+
+
+async def handle_tags_items(request: web.Request) -> web.Response:
+    cat_id = request.query.get("cat", "c0")
+    sub_id = request.query.get("subcat", "all")
+    offset = max(0, int(request.query.get("offset", "0")))
+    limit = min(120, max(20, int(request.query.get("limit", "60"))))
+    if cat_id == "favorites":
+        favs = load_json_file(FAVORITES_FILE, [])
+        items = TAG_INDEX.lookup_favorites(favs)
+        return web.json_response(
+            {
+                "catId": "favorites",
+                "catName": "★ 我的收藏",
+                "subId": "all",
+                "subName": "收藏夹",
+                "total": len(items),
+                "offset": 0,
+                "hasMore": False,
+                "items": items,
+            }
+        )
+    return web.json_response(TAG_INDEX.get_items(cat_id, sub_id, offset=offset, limit=limit))
 
 
 async def handle_tags_search(request: web.Request) -> web.Response:
@@ -509,21 +568,26 @@ async def handle_moss_catalog_thumb(request: web.Request) -> web.StreamResponse:
     safe_name = rel.replace("/", "_")
     cached = MOSS_THUMB_CACHE / safe_name
     if cached.is_file():
-        return web.FileResponse(cached)
+        return web.FileResponse(cached, headers={"Cache-Control": "public, max-age=604800"})
     session: aiohttp.ClientSession = request.app["http"]
     try:
-        async with session.get(
-            f"{HF_SPACE_BASE}/{rel}",
-            timeout=aiohttp.ClientTimeout(total=12.0),
-            headers={"User-Agent": "Mozilla/5.0"},
-        ) as resp:
-            if resp.status != 200:
-                raise web.HTTPNotFound()
-            data = await resp.read()
-            cached.write_bytes(data)
-            return web.Response(body=data, content_type="image/webp", headers={"Cache-Control": "public, max-age=604800"})
+        async with MOSS_THUMB_SEM:
+            if cached.is_file():
+                return web.FileResponse(cached, headers={"Cache-Control": "public, max-age=604800"})
+            async with session.get(
+                f"{HF_SPACE_BASE}/{rel}",
+                timeout=aiohttp.ClientTimeout(total=12.0),
+                headers={"User-Agent": "Mozilla/5.0"},
+            ) as resp:
+                if resp.status != 200:
+                    raise web.HTTPNotFound()
+                data = await resp.read()
+                await asyncio.to_thread(cached.write_bytes, data)
+                return web.Response(body=data, content_type="image/webp", headers={"Cache-Control": "public, max-age=604800"})
     except web.HTTPException:
         raise
+    except (asyncio.CancelledError, ConnectionResetError):
+        return web.Response(status=499)
     except Exception:
         raise web.HTTPNotFound()
 
@@ -763,15 +827,30 @@ async def handle_image_proxy(request: web.Request) -> web.StreamResponse:
     params = {
         k: v
         for k, v in request.query.items()
-        if k not in ("download", "strip")
+        if k not in ("download", "strip", "thumb")
     }
     qs = urllib.parse.urlencode(params)
+    thumb_dim = request.query.get("thumb", "")
+    if thumb_dim.isdigit():
+        dim = max(96, min(480, int(thumb_dim)))
+        key = hashlib.sha1(f"img:{qs}:{dim}".encode()).hexdigest()
+        cached = LOCAL_THUMB_CACHE / f"{key}.webp"
+        if cached.is_file():
+            return web.FileResponse(cached, headers={"Cache-Control": "public, max-age=604800"})
+
     session: aiohttp.ClientSession = request.app["http"]
     async with session.get(f"{COMFY_HTTP}/view?{qs}") as resp:
         if resp.status >= 400:
             raise web.HTTPNotFound()
         data = await resp.read()
         ctype = resp.headers.get("Content-Type", "image/png")
+        if thumb_dim.isdigit():
+            dim = max(96, min(480, int(thumb_dim)))
+            key = hashlib.sha1(f"img:{qs}:{dim}".encode()).hexdigest()
+            cached = LOCAL_THUMB_CACHE / f"{key}.webp"
+            wb = await asyncio.to_thread(make_webp_thumb_bytes, data, dim)
+            await asyncio.to_thread(cached.write_bytes, wb)
+            return web.Response(body=wb, content_type="image/webp", headers={"Cache-Control": "public, max-age=604800"})
         if request.query.get("strip") == "1":
             data = await asyncio.to_thread(strip_png_metadata_bytes, data)
             ctype = "image/png"
@@ -851,8 +930,18 @@ async def _watch_parent_pid(parent_pid: int) -> None:
             os._exit(0)
 
 
+def _quiet_win_loop_exception(loop: asyncio.AbstractEventLoop, context: dict[str, Any]) -> None:
+    exc = context.get("exception")
+    if isinstance(exc, (ConnectionResetError, BrokenPipeError)):
+        return
+    loop.default_exception_handler(context)
+
+
 async def on_startup(app: web.Application) -> None:
-    app["http"] = aiohttp.ClientSession()
+    loop = asyncio.get_running_loop()
+    loop.set_exception_handler(_quiet_win_loop_exception)
+    connector = aiohttp.TCPConnector(limit=24, keepalive_timeout=30)
+    app["http"] = aiohttp.ClientSession(connector=connector)
     asyncio.create_task(asyncio.to_thread(TAG_INDEX.load))
     asyncio.create_task(asyncio.to_thread(MOSS_CATALOG.load))
     parent_pid_str = os.environ.get("FORGEPAD_PARENT_PID", "").strip()
@@ -875,6 +964,7 @@ def create_app() -> web.Application:
     app.router.add_get("/api/bootstrap", handle_bootstrap)
     app.router.add_get("/api/lora-preview", handle_lora_preview)
     app.router.add_get("/api/tags/categories", handle_tags_categories)
+    app.router.add_get("/api/tags/items", handle_tags_items)
     app.router.add_get("/api/tags/search", handle_tags_search)
     app.router.add_post("/api/tags/favorites", handle_save_favorites)
     app.router.add_get("/api/moss-catalog/summary", handle_moss_catalog_summary)
@@ -899,6 +989,8 @@ def create_app() -> web.Application:
 
 
 if __name__ == "__main__":
+    if os.name == "nt":
+        asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
     host = str(CFG.get("host", "0.0.0.0"))
     port = int(CFG.get("port", 7865))
     ips = get_lan_ips()

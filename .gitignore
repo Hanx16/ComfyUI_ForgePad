@@ -6,6 +6,7 @@ data/*.yaml
 data/*.csv
 data/*.tmp
 data/moss_thumbs/
+data/local_thumbs/
 
 # Python artifacts
 __pycache__/

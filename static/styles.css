@@ -523,6 +523,7 @@ button:disabled { opacity: 0.48; cursor: not-allowed; }
   flex-direction: column;
   justify-content: space-between;
   gap: 6px;
+  contain: layout style;
 }
 .tag-card.picked {
   background: var(--primary);
@@ -556,6 +557,7 @@ button:disabled { opacity: 0.48; cursor: not-allowed; }
   overflow: hidden;
   display: flex;
   flex-direction: column;
+  contain: layout style;
 }
 .char-thumb-box {
   height: 155px;
@@ -578,6 +580,39 @@ button:disabled { opacity: 0.48; cursor: not-allowed; }
   flex-direction: column;
   gap: 6px;
   flex: 1;
+}
+
+.subcat-panel {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px;
+  border-radius: 10px;
+  background: var(--card);
+  border: 1px solid var(--border-soft);
+}
+.subcat-chip {
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--fg);
+  font-size: 12px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.subcat-chip.active {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: var(--primary-fg);
+  font-weight: 700;
+}
+.subcat-toggle {
+  border-style: dashed;
+  color: var(--link);
+  font-weight: 600;
 }
 
 .shop-cart {

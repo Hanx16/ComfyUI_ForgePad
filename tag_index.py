@@ -292,6 +292,109 @@ class TagIndex:
         self.categories = categories
         self.zh_entries = zh_entries
 
+    def tree(self) -> list[dict[str, Any]]:
+        """Return lightweight category/subcategory metadata without tag payloads."""
+        self.load()
+        return [
+            {
+                "id": c["id"],
+                "name": c["name"],
+                "route": c["route"],
+                "totalTags": c["totalTags"],
+                "subcats": [
+                    {
+                        "id": s["id"],
+                        "name": s["name"],
+                        "route": s["route"],
+                        "count": len(s["tags"]),
+                    }
+                    for s in c["subcats"]
+                ],
+            }
+            for c in self.categories
+        ]
+
+    def get_items(
+        self,
+        cat_id: str,
+        subcat_id: str = "all",
+        offset: int = 0,
+        limit: int = 60,
+    ) -> dict[str, Any]:
+        """Return paginated tag items for a single category / subcategory."""
+        self.load()
+        cat = next((c for c in self.categories if c["id"] == cat_id), None)
+        if not cat:
+            return {"items": [], "total": 0, "hasMore": False, "catName": "", "subName": ""}
+
+        if subcat_id and subcat_id != "all":
+            sub = next((s for s in cat["subcats"] if s["id"] == subcat_id), None)
+            if not sub:
+                return {"items": [], "total": 0, "hasMore": False, "catName": cat["name"], "subName": ""}
+            pool = sub["tags"]
+            total = len(pool)
+            sliced = pool[offset : offset + limit]
+            return {
+                "catId": cat["id"],
+                "catName": cat["name"],
+                "subId": sub["id"],
+                "subName": sub["name"],
+                "route": sub["route"],
+                "total": total,
+                "offset": offset,
+                "hasMore": (offset + len(sliced)) < total,
+                "items": sliced,
+            }
+
+        # Flattened paginated view across all subcategories in this category
+        flat: list[dict[str, Any]] = []
+        for s in cat["subcats"]:
+            for t in s["tags"]:
+                flat.append({**t, "subName": s["name"]})
+        total = len(flat)
+        sliced = flat[offset : offset + limit]
+        return {
+            "catId": cat["id"],
+            "catName": cat["name"],
+            "subId": "all",
+            "subName": "全部货架",
+            "route": cat["route"],
+            "total": total,
+            "offset": offset,
+            "hasMore": (offset + len(sliced)) < total,
+            "items": sliced,
+        }
+
+    def lookup_favorites(self, fav_list: list[str]) -> list[dict[str, Any]]:
+        """Enrich favorite English tags with localized Chinese labels and counts."""
+        self.load()
+        by_en = {e["en"].lower().replace(" ", "_"): e for e in self.zh_entries}
+        out: list[dict[str, Any]] = []
+        for raw_en in fav_list:
+            key = raw_en.strip().lower().replace(" ", "_")
+            if not key:
+                continue
+            hit = by_en.get(key)
+            if hit:
+                out.append(
+                    {
+                        "en": hit["en"],
+                        "zh": hit["zh"],
+                        "count": hit["count"],
+                        "route": hit["route"],
+                    }
+                )
+            else:
+                out.append(
+                    {
+                        "en": raw_en,
+                        "zh": self.zh_map.get(key, raw_en.replace("_", " ")),
+                        "count": "★",
+                        "route": "character",
+                    }
+                )
+        return out
+
     def search(self, query: str, limit: int = 80) -> list[dict[str, Any]]:
         self.load()
         q = query.strip().lower()

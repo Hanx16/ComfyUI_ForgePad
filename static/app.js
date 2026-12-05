@@ -191,11 +191,17 @@
     activeHistoryId: null,
     presets: [],
     newPresetType: "full",
-    // Anima Tag Storefront
+    // Anima Tag Storefront (paginated & collapsible subcats)
     tagCategories: [],
     tagLoaded: false,
     tagAisle: "c0",
-    tagSubcat: "all",
+    tagSubcat: "",
+    tagShowAllSubcats: false,
+    tagItems: [],
+    tagItemsTotal: 0,
+    tagHasMore: false,
+    tagItemsOffset: 0,
+    tagCurrentSubName: "",
     tagRouting: "auto",
     tagSearch: "",
     tagSearchHits: [],
@@ -213,6 +219,9 @@
     mossTarget: "add_comp", // 'subject' | 'add_comp' | 'replace_selected'
     mossFavorites: [],
     mossSyncing: false,
+    // Render caches to avoid unnecessary image/DOM churn
+    lastStageUrl: "",
+    lastHistRenderKey: "",
     // LoRA picker
     loraCat: "recommended",
     loraSearch: "",
@@ -835,13 +844,25 @@
       el.onchange = () => { cn.units[Number(el.dataset.cnPrep)].preprocessor = el.value; renderControlNet(); };
     });
     document.querySelectorAll("[data-cn-str]").forEach((el) => {
-      el.oninput = () => { cn.units[Number(el.dataset.cnStr)].strength = Number(el.value); renderControlNet(); };
+      el.oninput = () => {
+        const val = Number(el.value);
+        cn.units[Number(el.dataset.cnStr)].strength = val;
+        if (el.nextElementSibling) el.nextElementSibling.textContent = val.toFixed(2);
+      };
     });
     document.querySelectorAll("[data-cn-start]").forEach((el) => {
-      el.oninput = () => { cn.units[Number(el.dataset.cnStart)].startPercent = Number(el.value); renderControlNet(); };
+      el.oninput = () => {
+        const val = Number(el.value);
+        cn.units[Number(el.dataset.cnStart)].startPercent = val;
+        if (el.nextElementSibling) el.nextElementSibling.textContent = `${Math.round(val * 100)}%`;
+      };
     });
     document.querySelectorAll("[data-cn-end]").forEach((el) => {
-      el.oninput = () => { cn.units[Number(el.dataset.cnEnd)].endPercent = Number(el.value); renderControlNet(); };
+      el.oninput = () => {
+        const val = Number(el.value);
+        cn.units[Number(el.dataset.cnEnd)].endPercent = val;
+        if (el.nextElementSibling) el.nextElementSibling.textContent = `${Math.round(val * 100)}%`;
+      };
     });
     document.querySelectorAll("[data-cn-prep-run]").forEach((el) => {
       el.onclick = async () => {
@@ -964,7 +985,15 @@
       btn.onclick = () => { state.loras.splice(Number(btn.dataset.lrm), 1); renderLoraStack(); };
     });
     document.querySelectorAll("[data-lsl]").forEach((sl) => {
-      sl.oninput = () => { state.loras[Number(sl.dataset.lsl)].weight = Number(sl.value); renderLoraStack(); };
+      sl.oninput = () => {
+        const val = Number(sl.value);
+        state.loras[Number(sl.dataset.lsl)].weight = val;
+        const readout = sl.parentElement?.querySelector("span.mono");
+        if (readout) {
+          readout.textContent = (val > 0 ? "+" : "") + val.toFixed(2);
+          readout.style.color = val < 0 ? "var(--warning)" : "";
+        }
+      };
     });
     document.querySelectorAll("[data-lnudge]").forEach((btn) => {
       btn.onclick = () => {
@@ -995,7 +1024,10 @@
       const baseUrl = cur.image.url.replace(/([&?])strip=1/g, "");
       const sep = baseUrl.includes("?") ? "&" : "?";
       const viewUrl = state.stripMetadata ? `${baseUrl}${sep}strip=1` : baseUrl;
-      $("stage-img").src = viewUrl;
+      if (state.lastStageUrl !== viewUrl) {
+        $("stage-img").src = viewUrl;
+        state.lastStageUrl = viewUrl;
+      }
       $("stage-img").classList.remove("hidden");
       $("stage-placeholder").classList.add("hidden");
       const dl = $("btn-download-img");
@@ -1023,15 +1055,22 @@
     const lStr = (cur.loras || []).map((l) => `${l.file.replace(".safetensors", "")}(${Number(l.weight).toFixed(2)})`).join(" · ");
     $("meta-loras").textContent = `LoRAs: ${lStr || "无"}`;
 
-    $("history-strip").innerHTML = state.history.map((h) => `
-      <button type="button" data-hid="${h.id}" class="hist-thumb ${h.id === cur.id ? "active" : ""}">
-        <img src="${h.image?.url || ""}" loading="lazy" alt="" />
-        <div class="text-xs mono truncate" style="margin-top:4px;">${h.workflow.toUpperCase()}${h.hiresEnabled ? "·HD" : ""}</div>
-        <div class="text-xs mono muted truncate">#${String(h.seed).slice(-5)}</div>
-      </button>`).join("");
-    document.querySelectorAll("[data-hid]").forEach((btn) => {
-      btn.onclick = () => { state.activeHistoryId = btn.dataset.hid; renderStage(); };
-    });
+    const histKey = state.history.map((h) => h.id).join(",") + "|" + cur.id;
+    if (state.lastHistRenderKey !== histKey) {
+      state.lastHistRenderKey = histKey;
+      $("history-strip").innerHTML = state.history.map((h) => {
+        const rawUrl = (h.image?.url || "").replace(/([&?])strip=1/g, "");
+        const thumbUrl = rawUrl ? `${rawUrl}${rawUrl.includes("?") ? "&" : "?"}thumb=220` : "";
+        return `<button type="button" data-hid="${h.id}" class="hist-thumb ${h.id === cur.id ? "active" : ""}">
+          <img src="${thumbUrl}" loading="lazy" decoding="async" alt="" />
+          <div class="text-xs mono truncate" style="margin-top:4px;">${h.workflow.toUpperCase()}${h.hiresEnabled ? "·HD" : ""}</div>
+          <div class="text-xs mono muted truncate">#${String(h.seed).slice(-5)}</div>
+        </button>`;
+      }).join("");
+      document.querySelectorAll("[data-hid]").forEach((btn) => {
+        btn.onclick = () => { state.activeHistoryId = btn.dataset.hid; renderStage(); };
+      });
+    }
   }
 
   function setGenerating(flag) {
@@ -1109,25 +1148,29 @@
     }, 3000);
   }
 
-  // -------------------- Storefront A: Anima Tag Market --------------------
+  // -------------------- Storefront A: Anima Tag Market (Fast Paginated & Collapsible) --------------------
   async function openStorefront() {
     state.activeView = "shop";
     renderViewSwitch();
     if (state.workflow === "anima") {
       if (!state.tagLoaded) {
         try {
-          const data = await api("/api/tags/categories");
+          const data = await api("/api/tags/categories?lite=1");
           state.tagCategories = data.categories || [];
           state.tagLoaded = true;
-          if (state.tagCategories.length) state.tagAisle = state.tagCategories[0].id;
+          if (state.tagCategories.length) {
+            state.tagAisle = state.tagCategories[0].id;
+            state.tagSubcat = state.tagCategories[0].subcats?.[0]?.id || "all";
+          }
         } catch (e) {
           toast(`加载标签库失败：${e.message}`);
+          return;
         }
       }
-      renderAnimaTagShop();
+      renderAnimaTagChrome();
+      await loadAnimaTagPage(false);
     } else {
       await loadMossCatalogIfNeeded();
-      renderMossCharShop();
     }
   }
 
@@ -1169,24 +1212,32 @@
     return s;
   }
 
-  function toggleAnimaShopTag(en, routeFallback) {
+  function toggleAnimaShopTag(en, routeFallback, cardEl = null) {
     const slot = state.tagRouting === "auto" ? (routeFallback || "character") : state.tagRouting;
     const tag = formatAnimaTag(en);
     const cur = getAnimaTagTargetList(slot);
     const arr = cur.split(",").map((x) => x.trim()).filter(Boolean);
     const idx = arr.findIndex((x) => x.toLowerCase() === tag.toLowerCase());
+    let nowPicked = false;
     if (idx >= 0) {
       arr.splice(idx, 1);
       toast(`已移除：${tag}`);
     } else {
       arr.push(tag);
+      nowPicked = true;
       toast(`已加入：${tag}`);
     }
     setAnimaTagTargetList(slot, arr.join(", "));
-    renderAnimaTagShop();
+    // In-place 0ms visual toggle — zero full grid re-render!
+    if (cardEl) {
+      cardEl.classList.toggle("picked", nowPicked);
+      const stSpan = cardEl.querySelector(".tag-state-lbl");
+      if (stSpan) stSpan.textContent = nowPicked ? "✓ 已选" : "+ 加入";
+    }
+    renderAnimaTagCart();
   }
 
-  function renderAnimaTagShop() {
+  function renderAnimaRoutingPills() {
     const slotOptions = [
       ["auto", "智能归栏"],
       ["quality", "1. 画质人数"],
@@ -1200,10 +1251,74 @@
       <button type="button" data-troute="${k}" class="btn btn-sm ${state.tagRouting === k ? "btn-primary" : "btn-ghost"}">${lbl}</button>
     `).join("");
     document.querySelectorAll("[data-troute]").forEach((btn) => {
-      btn.onclick = () => { state.tagRouting = btn.dataset.troute; renderAnimaTagShop(); };
+      btn.onclick = () => {
+        state.tagRouting = btn.dataset.troute;
+        renderAnimaRoutingPills();
+        const cat = state.tagCategories.find((c) => c.id === state.tagAisle);
+        $("tag-aisle-route-badge").textContent = state.tagRouting === "auto" ? `智能归栏 → ${cat?.route || "character"}` : `写入 → ${state.tagRouting}`;
+      };
     });
+  }
 
-    // Sidebar 11 categories + favorites
+  function renderAnimaSubcats() {
+    const subWrap = $("tag-subcat-pills");
+    if (state.tagSearch.trim() || state.tagAisle === "favorites") {
+      subWrap.classList.add("hidden");
+      subWrap.innerHTML = "";
+      return;
+    }
+    const cat = state.tagCategories.find((c) => c.id === state.tagAisle) || state.tagCategories[0];
+    if (!cat || !cat.subcats?.length) {
+      subWrap.classList.add("hidden");
+      return;
+    }
+    subWrap.classList.remove("hidden");
+
+    const COLLAPSE_LIMIT = 8;
+    const allSubs = cat.subcats;
+    let visibleSubs = state.tagShowAllSubcats ? allSubs : allSubs.slice(0, COLLAPSE_LIMIT);
+    // Keep currently active subcategory visible even when collapsed
+    if (!state.tagShowAllSubcats && state.tagSubcat && state.tagSubcat !== "all") {
+      if (!visibleSubs.some((s) => s.id === state.tagSubcat)) {
+        const activeSub = allSubs.find((s) => s.id === state.tagSubcat);
+        if (activeSub) visibleSubs = [...visibleSubs, activeSub];
+      }
+    }
+
+    const needToggle = allSubs.length > COLLAPSE_LIMIT;
+    const chipsHtml = visibleSubs.map((s) => `
+      <button type="button" data-tsub="${s.id}" class="subcat-chip ${state.tagSubcat === s.id ? "active" : ""}">
+        <span>${escapeHtml(s.name)}</span>
+        <span class="mono" style="opacity:0.7;">${s.count}</span>
+      </button>
+    `).join("");
+
+    const allPill = `<button type="button" data-tsub="all" class="subcat-chip ${state.tagSubcat === "all" ? "active" : ""}">全部 (${cat.totalTags})</button>`;
+    const toggleBtn = needToggle
+      ? `<button type="button" id="btn-toggle-subcats" class="subcat-chip subcat-toggle">${state.tagShowAllSubcats ? "收起二级分类 ▴" : `展开全部 ${allSubs.length} 个二级分类 ▾`}</button>`
+      : "";
+
+    subWrap.innerHTML = chipsHtml + allPill + toggleBtn;
+
+    subWrap.querySelectorAll("[data-tsub]").forEach((btn) => {
+      btn.onclick = () => {
+        state.tagSubcat = btn.dataset.tsub;
+        state.tagShowAllSubcats = false;
+        renderAnimaSubcats();
+        loadAnimaTagPage(false);
+      };
+    });
+    const tBtn = $("btn-toggle-subcats");
+    if (tBtn) {
+      tBtn.onclick = () => {
+        state.tagShowAllSubcats = !state.tagShowAllSubcats;
+        renderAnimaSubcats();
+      };
+    }
+  }
+
+  function renderAnimaTagChrome() {
+    renderAnimaRoutingPills();
     const sideItems = [
       { id: "favorites", name: "★ 我的收藏", totalTags: state.favoriteTags.length },
       ...state.tagCategories,
@@ -1216,95 +1331,105 @@
     document.querySelectorAll("[data-taisle]").forEach((btn) => {
       btn.onclick = () => {
         state.tagAisle = btn.dataset.taisle;
-        state.tagSubcat = "all";
+        state.tagShowAllSubcats = false;
+        const cat = state.tagCategories.find((c) => c.id === state.tagAisle);
+        state.tagSubcat = cat?.subcats?.[0]?.id || "all";
         state.tagSearch = "";
         $("tag-search-input").value = "";
-        renderAnimaTagShop();
+        renderAnimaTagChrome();
+        loadAnimaTagPage(false);
       };
     });
+    renderAnimaSubcats();
+    renderAnimaTagCart();
+  }
 
-    const selectedSet = getAllSelectedAnimaTagsSet();
-    let shelves = [];
+  function makeTagCardHtml(t, selectedSet, favSet) {
+    const disp = formatAnimaTag(t.en);
+    const picked = selectedSet.has(disp.toLowerCase());
+    const starred = favSet.has(t.en);
+    return `<div class="tag-card ${picked ? "picked" : ""}" data-card-en="${escapeAttr(t.en)}">
+      <button type="button" data-tpick="${escapeAttr(t.en)}" data-tfb="${t.route || "character"}" style="text-align:left;padding-right:24px;">
+        <div class="text-xs truncate" style="font-weight:700;">${escapeHtml(t.zh)}</div>
+        <div class="text-xs mono truncate" style="opacity:0.82;margin-top:2px;">${escapeHtml(disp)}</div>
+      </button>
+      <button type="button" data-tstar="${escapeAttr(t.en)}" class="star-btn ${starred ? "starred" : ""}">${starred ? "★" : "☆"}</button>
+      <div class="row-between text-xs" style="opacity:0.72;">
+        <span class="mono truncate">${escapeHtml(t.subName || t.count || "")}</span>
+        <span class="tag-state-lbl">${picked ? "✓ 已选" : "+ 加入"}</span>
+      </div>
+    </div>`;
+  }
+
+  async function loadAnimaTagPage(append = false) {
     if (state.tagSearch.trim()) {
+      renderAnimaTagGrid(state.tagSearchHits, `检索结果 (${state.tagSearchHits.length})`, false, false);
       $("tag-aisle-title").textContent = `全库检索：“${state.tagSearch.trim()}”`;
       $("tag-aisle-sub").textContent = `已从本机 11 类中文词表 + 188,402 条 Danbooru 2025 匹配 ${state.tagSearchHits.length} 项`;
-      $("tag-subcat-pills").innerHTML = "";
-      shelves = [{ name: "检索结果", tags: state.tagSearchHits }];
-    } else if (state.tagAisle === "favorites") {
-      $("tag-aisle-title").textContent = "★ 我的常逛收藏夹";
-      $("tag-aisle-sub").textContent = "跨设备持久化保存的高频标签";
-      $("tag-subcat-pills").innerHTML = "";
-      const favItems = state.favoriteTags.map((en) => ({ en, zh: en.replace(/_/g, " "), count: "★", route: "character" }));
-      // Enrich zh from loaded categories
-      state.tagCategories.forEach((c) => c.subcats.forEach((s) => s.tags.forEach((t) => {
-        const hit = favItems.find((f) => f.en === t.en);
-        if (hit) { hit.zh = t.zh; hit.route = t.route; hit.count = t.count; }
-      })));
-      shelves = [{ name: `已收藏 (${favItems.length})`, tags: favItems }];
-    } else {
-      const cat = state.tagCategories.find((c) => c.id === state.tagAisle) || state.tagCategories[0];
-      if (cat) {
-        $("tag-aisle-title").textContent = `${cat.name}专区`;
-        $("tag-aisle-sub").textContent = `共 ${cat.subcats.length} 个二级货架 · ${cat.totalTags} 个精选双语标签`;
-        $("tag-aisle-route-badge").textContent = state.tagRouting === "auto" ? `智能归栏 → ${cat.route}` : `写入 → ${state.tagRouting}`;
-        const pills = [{ id: "all", name: "全部货架" }, ...cat.subcats];
-        $("tag-subcat-pills").innerHTML = pills.map((p) => `
-          <button type="button" data-tsub="${p.id}" class="btn btn-sm ${state.tagSubcat === p.id ? "btn-primary" : "btn-ghost"}" style="flex-shrink:0;">${escapeHtml(p.name)}</button>
-        `).join("");
-        document.querySelectorAll("[data-tsub]").forEach((btn) => {
-          btn.onclick = () => { state.tagSubcat = btn.dataset.tsub; renderAnimaTagShop(); };
-        });
-        const vis = state.tagSubcat === "all" ? cat.subcats : cat.subcats.filter((s) => s.id === state.tagSubcat);
-        shelves = vis.map((s) => ({ name: s.name, tags: s.tags }));
-      }
+      return;
     }
 
-    $("tag-shelves").innerHTML = shelves.map((sh) => `
-      <div style="display:flex;flex-direction:column;gap:8px;">
-        <div class="row-between" style="border-bottom:1px solid var(--border-soft);padding-bottom:4px;">
-          <span class="card-title">${escapeHtml(sh.name)}</span>
-          <span class="text-xs mono muted">${sh.tags.length} 项</span>
-        </div>
-        <div class="tag-grid">
-          ${sh.tags.slice(0, 120).map((t) => {
-            const disp = formatAnimaTag(t.en);
-            const picked = selectedSet.has(disp.toLowerCase());
-            const starred = state.favoriteTags.includes(t.en);
-            return `<div class="tag-card ${picked ? "picked" : ""}">
-              <button type="button" data-tpick="${escapeAttr(t.en)}" data-tfb="${t.route || "character"}" style="text-align:left;padding-right:24px;">
-                <div class="text-xs truncate" style="font-weight:700;">${escapeHtml(t.zh)}</div>
-                <div class="text-xs mono truncate" style="opacity:0.82;margin-top:2px;">${escapeHtml(disp)}</div>
-              </button>
-              <button type="button" data-tstar="${escapeAttr(t.en)}" class="star-btn ${starred ? "starred" : ""}">${starred ? "★" : "☆"}</button>
-              <div class="row-between text-xs" style="opacity:0.72;">
-                <span class="mono">${escapeHtml(t.count || "")}</span>
-                <span>${picked ? "✓ 已选" : "+ 加入"}</span>
-              </div>
-            </div>`;
-          }).join("")}
-        </div>
-      </div>`).join("");
-
-    document.querySelectorAll("[data-tpick]").forEach((btn) => {
-      btn.onclick = () => toggleAnimaShopTag(btn.dataset.tpick, btn.dataset.tfb);
+    const offset = append ? state.tagItemsOffset : 0;
+    const qs = new URLSearchParams({
+      cat: state.tagAisle,
+      subcat: state.tagSubcat || "all",
+      offset: String(offset),
+      limit: "60",
     });
-    document.querySelectorAll("[data-tstar]").forEach((btn) => {
-      btn.onclick = async (e) => {
-        e.stopPropagation();
-        const en = btn.dataset.tstar;
-        const i = state.favoriteTags.indexOf(en);
-        if (i >= 0) state.favoriteTags.splice(i, 1);
-        else state.favoriteTags.unshift(en);
-        renderAnimaTagShop();
-        await api("/api/tags/favorites", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ favorites: state.favoriteTags }),
-        }).catch(() => {});
-      };
-    });
+    try {
+      const res = await api(`/api/tags/items?${qs.toString()}`);
+      const items = res.items || [];
+      state.tagItems = append ? [...state.tagItems, ...items] : items;
+      state.tagItemsTotal = res.total || state.tagItems.length;
+      state.tagItemsOffset = offset + items.length;
+      state.tagHasMore = Boolean(res.hasMore);
+      state.tagCurrentSubName = res.subName || "";
 
-    // Bottom Cart
+      if (state.tagAisle === "favorites") {
+        $("tag-aisle-title").textContent = "★ 我的常逛收藏夹";
+        $("tag-aisle-sub").textContent = `共 ${state.tagItemsTotal} 个已收藏标签`;
+        $("tag-aisle-route-badge").textContent = `写入 → ${state.tagRouting}`;
+      } else {
+        const cat = state.tagCategories.find((c) => c.id === state.tagAisle);
+        $("tag-aisle-title").textContent = `${res.catName || cat?.name || ""} · ${res.subName || ""}`;
+        $("tag-aisle-sub").textContent = `当前货架 ${state.tagItems.length} / ${state.tagItemsTotal} 项（按需分页加载，零卡顿）`;
+        $("tag-aisle-route-badge").textContent = state.tagRouting === "auto" ? `智能归栏 → ${res.route || cat?.route || "character"}` : `写入 → ${state.tagRouting}`;
+      }
+
+      renderAnimaTagGrid(items, res.subName || "标签列表", append, state.tagHasMore);
+    } catch (e) {
+      toast(`加载标签失败：${e.message}`);
+    }
+  }
+
+  function renderAnimaTagGrid(items, headerName, append, hasMore) {
+    const selectedSet = getAllSelectedAnimaTagsSet();
+    const favSet = new Set(state.favoriteTags);
+    const cardsHtml = items.map((t) => makeTagCardHtml(t, selectedSet, favSet)).join("");
+    const shelvesEl = $("tag-shelves");
+
+    if (append) {
+      const grid = shelvesEl.querySelector(".tag-grid");
+      if (grid) {
+        grid.insertAdjacentHTML("beforeend", cardsHtml);
+      }
+    } else {
+      shelvesEl.innerHTML = items.length
+        ? `<div class="tag-grid">${cardsHtml}</div>`
+        : `<div class="muted text-sm" style="text-align:center;padding:32px;">当前分类下暂无标签</div>`;
+    }
+
+    const moreWrap = $("tag-load-more-wrap");
+    const moreBtn = $("btn-tag-load-more");
+    if (hasMore) {
+      moreWrap.classList.remove("hidden");
+      moreBtn.textContent = `加载更多（已显示 ${state.tagItems.length} / ${state.tagItemsTotal}）`;
+    } else {
+      moreWrap.classList.add("hidden");
+    }
+  }
+
+  function renderAnimaTagCart() {
     const allChips = [];
     ["quality", "character", "scene", "style"].forEach((k) => {
       (state.animaFields[k] || "").split(",").map((x) => x.trim()).filter(Boolean).forEach((t) => allChips.push([k, t]));
@@ -1314,19 +1439,14 @@
       <button type="button" data-crm-slot="${slot}" data-crm-tag="${escapeAttr(t)}" class="btn btn-sm btn-ghost mono" style="flex-shrink:0;">
         ${escapeHtml(t)} ×
       </button>`).join("");
-    document.querySelectorAll("[data-crm-slot]").forEach((btn) => {
-      btn.onclick = () => {
-        const s = btn.dataset.crmSlot;
-        const tag = btn.dataset.crmTag;
-        const next = (state.animaFields[s] || "").split(",").map((x) => x.trim()).filter((x) => x && x !== tag).join(", ");
-        state.animaFields[s] = next;
-        renderPromptComposer();
-        renderAnimaTagShop();
-      };
-    });
   }
 
-  // -------------------- Storefront B: MOSS Character Catalog (34,249) --------------------
+  function renderAnimaTagShop() {
+    renderAnimaTagChrome();
+    loadAnimaTagPage(false);
+  }
+
+  // -------------------- Storefront B: MOSS Character Catalog (34,249 · Fast 24/page) --------------------
   function applyMossSummaryUI(summary) {
     state.mossSummary = summary;
     $("moss-char-gender").innerHTML = `<option value="all">全部性别</option>` + (summary.genders || []).map((g) => `<option value="${escapeAttr(g)}">${escapeHtml(g)}</option>`).join("");
@@ -1391,7 +1511,7 @@
   async function fetchMossBrowsePage() {
     const qs = new URLSearchParams({
       page: String(state.mossPage),
-      limit: "48",
+      limit: "24",
       q: state.mossSearch.trim(),
       gender: state.mossGender,
       hair: state.mossHair,
@@ -1409,7 +1529,7 @@
     }
   }
 
-  function renderMossCharShop() {
+  function renderMossTargetPills() {
     const targetOpts = [
       ["add_comp", "新增为多人构图角色 (推荐)"],
       ["subject", "替换单人主体栏"],
@@ -1419,8 +1539,12 @@
       <button type="button" data-mtgt="${k}" class="btn btn-sm ${state.mossTarget === k ? "btn-primary" : "btn-ghost"}">${lbl}</button>
     `).join("");
     document.querySelectorAll("[data-mtgt]").forEach((btn) => {
-      btn.onclick = () => { state.mossTarget = btn.dataset.mtgt; renderMossCharShop(); };
+      btn.onclick = () => { state.mossTarget = btn.dataset.mtgt; renderMossTargetPills(); };
     });
+  }
+
+  function renderMossCharShop() {
+    renderMossTargetPills();
 
     const series = state.mossSummary?.topSeries || [];
     const side = [
@@ -1442,7 +1566,7 @@
       };
     });
 
-    const maxPage = Math.max(1, Math.ceil(state.mossTotal / 48));
+    const maxPage = Math.max(1, Math.ceil(state.mossTotal / 24));
     $("moss-aisle-title").textContent = state.mossSearch.trim()
       ? `检索：“${state.mossSearch.trim()}” (${state.mossTotal.toLocaleString()} 条)`
       : `${state.mossAisle === "all" ? "全部热门角色" : state.mossAisle === "favorites" ? "★ 我的收藏角色" : state.mossAisle === "styles" ? "MOSS 已知画风" : state.mossAisle} (${state.mossTotal.toLocaleString()} 条)`;
@@ -1450,13 +1574,14 @@
     $("moss-page-prev").disabled = state.mossPage <= 1;
     $("moss-page-next").disabled = state.mossPage >= maxPage;
 
+    const favSet = new Set(state.mossFavorites);
     $("moss-char-grid").innerHTML = state.mossItems.length ? state.mossItems.map((it) => {
-      const starred = state.mossFavorites.includes(it.id);
+      const starred = favSet.has(it.id);
       const thumbSrc = it.thumb ? `/api/moss-catalog/thumb?path=${encodeURIComponent(it.thumb)}` : "";
       const traits = [...(it.hair || []), ...(it.eyes || [])].slice(0, 3).join(" · ");
       return `<div class="char-card">
         <div class="char-thumb-box">
-          ${thumbSrc ? `<img src="${thumbSrc}" loading="lazy" alt="${escapeAttr(it.name)}" onerror="this.style.display='none'" />` : `<span class="text-xs muted">无缩略图</span>`}
+          ${thumbSrc ? `<img src="${thumbSrc}" loading="lazy" decoding="async" alt="${escapeAttr(it.name)}" onerror="this.style.display='none'" />` : `<span class="text-xs muted">无缩略图</span>`}
           <button type="button" data-mstar="${escapeAttr(it.id)}" class="star-btn ${starred ? "starred" : ""}" style="background:rgba(0,0,0,0.52);color:${starred ? "var(--warning)" : "#fff"};">${starred ? "★" : "☆"}</button>
         </div>
         <div class="char-card-body">
@@ -1470,74 +1595,6 @@
         </div>
       </div>`;
     }).join("") : `<div class="muted text-sm" style="grid-column:1/-1;text-align:center;padding:36px;">没有找到匹配的角色或画风</div>`;
-
-    document.querySelectorAll("[data-madd]").forEach((btn) => {
-      btn.onclick = () => {
-        const it = state.mossItems.find((x) => x.id === btn.dataset.madd);
-        if (!it) return;
-        const text = it.copyPrompt || `${it.name} from ${it.copyright}`;
-        if (it.kind === "style") {
-          state.mossFields.style = state.mossFields.style ? `${state.mossFields.style}, ${text}` : text;
-          renderPromptComposer();
-          toast(`已将画风「${it.name}」加入 MOSS 画风栏`);
-          return;
-        }
-        if (state.mossTarget === "subject") {
-          state.mossFields.subject = text;
-          state.composition.enabled = false;
-          renderPromptComposer();
-          renderComposition();
-          toast(`已将「${it.name}」写入 MOSS 主体栏`);
-        } else if (state.mossTarget === "replace_selected") {
-          state.composition.enabled = true;
-          const idx = state.composition.selectedCharIdx;
-          if (!state.composition.characters[idx]) {
-            state.composition.characters.push({ x: 0.5, y: 0.5, w: 0.4, h: 1.0, scale: "medium", strength: 1.0, prompt: text });
-          } else {
-            state.composition.characters[idx].prompt = text;
-          }
-          renderComposition();
-          renderPromptComposer();
-          toast(`已替换角色 ${CHAR_LETTERS[idx]} 为「${it.name}」`);
-        } else {
-          // add_comp: seamlessly distribute characters across the 5x5 grid!
-          state.composition.enabled = true;
-          const chars = state.composition.characters;
-          if (chars.length === 1 && !chars[0].prompt.trim()) {
-            chars[0].prompt = text;
-            state.composition.selectedCharIdx = 0;
-          } else if (chars.length < 11) {
-            chars.push({ x: 0.5, y: 0.52, w: 0.35, h: 1.0, scale: "medium", strength: 1.0, prompt: text });
-            // Auto-space characters cleanly left-to-right
-            const n = chars.length;
-            chars.forEach((c, i) => { c.x = +((i + 1) / (n + 1)).toFixed(2); });
-            state.composition.selectedCharIdx = n - 1;
-          } else {
-            toast("最多支持 11 位角色");
-            return;
-          }
-          renderComposition();
-          renderPromptComposer();
-          toast(`已添加「${it.name}」为角色 ${CHAR_LETTERS[state.composition.selectedCharIdx]}（共 ${chars.length} 人）`);
-        }
-      };
-    });
-
-    document.querySelectorAll("[data-mstar]").forEach((btn) => {
-      btn.onclick = async (e) => {
-        e.stopPropagation();
-        const id = btn.dataset.mstar;
-        const i = state.mossFavorites.indexOf(id);
-        if (i >= 0) state.mossFavorites.splice(i, 1);
-        else state.mossFavorites.unshift(id);
-        renderMossCharShop();
-        await api("/api/moss-catalog/favorites", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ favorites: state.mossFavorites }),
-        }).catch(() => {});
-      };
-    });
   }
 
   // -------------------- Modals: LoRA Picker, Presets, Repaint --------------------
@@ -1568,7 +1625,7 @@
     $("lora-catalog-grid").innerHTML = list.map((l) => {
       const isM = mounted.has(l.file);
       return `<div class="lora-card">
-        ${l.previewUrl ? `<img src="${l.previewUrl}" class="lora-thumb" loading="lazy" alt="" />` : ""}
+        ${l.previewUrl ? `<img src="${l.previewUrl}&thumb=280" class="lora-thumb" loading="lazy" decoding="async" alt="" />` : ""}
         <div style="padding:10px;display:flex;flex-direction:column;gap:6px;flex:1;">
           <div class="row-between">
             <span class="text-sm truncate" style="font-weight:700;">${escapeHtml(l.title)}</span>
@@ -2031,19 +2088,141 @@
     };
     $("btn-run-repaint").onclick = runCharacterRepaint;
 
+    // Delegated click handlers for Anima Tag Storefront & MOSS Character Storefront (0ms response, no re-bind churn)
+    $("tag-shelves").onclick = async (e) => {
+      const starBtn = e.target.closest("[data-tstar]");
+      if (starBtn) {
+        e.stopPropagation();
+        const en = starBtn.dataset.tstar;
+        const i = state.favoriteTags.indexOf(en);
+        const nowStarred = i < 0;
+        if (nowStarred) state.favoriteTags.unshift(en);
+        else state.favoriteTags.splice(i, 1);
+        starBtn.classList.toggle("starred", nowStarred);
+        starBtn.textContent = nowStarred ? "★" : "☆";
+        const favBadge = $("tag-shop-sidebar").querySelector('[data-taisle="favorites"] .mono');
+        if (favBadge) favBadge.textContent = String(state.favoriteTags.length);
+        await api("/api/tags/favorites", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ favorites: state.favoriteTags }),
+        }).catch(() => {});
+        return;
+      }
+      const pickBtn = e.target.closest("[data-tpick]");
+      if (pickBtn) {
+        const card = pickBtn.closest(".tag-card");
+        toggleAnimaShopTag(pickBtn.dataset.tpick, pickBtn.dataset.tfb, card);
+      }
+    };
+
+    $("tag-cart-chips").onclick = (e) => {
+      const btn = e.target.closest("[data-crm-slot]");
+      if (!btn) return;
+      const s = btn.dataset.crmSlot;
+      const tag = btn.dataset.crmTag;
+      const next = (state.animaFields[s] || "").split(",").map((x) => x.trim()).filter((x) => x && x !== tag).join(", ");
+      state.animaFields[s] = next;
+      renderPromptComposer();
+      renderAnimaTagCart();
+      // Also un-highlight matching card in place if visible
+      $("tag-shelves").querySelectorAll(".tag-card.picked").forEach((c) => {
+        if (formatAnimaTag(c.dataset.cardEn || "").toLowerCase() === tag.toLowerCase()) {
+          c.classList.remove("picked");
+          const stSpan = c.querySelector(".tag-state-lbl");
+          if (stSpan) stSpan.textContent = "+ 加入";
+        }
+      });
+    };
+
+    $("btn-tag-load-more").onclick = () => loadAnimaTagPage(true);
+
+    $("moss-char-grid").onclick = async (e) => {
+      const starBtn = e.target.closest("[data-mstar]");
+      if (starBtn) {
+        e.stopPropagation();
+        const id = starBtn.dataset.mstar;
+        const i = state.mossFavorites.indexOf(id);
+        const nowStarred = i < 0;
+        if (nowStarred) state.mossFavorites.unshift(id);
+        else state.mossFavorites.splice(i, 1);
+        starBtn.classList.toggle("starred", nowStarred);
+        starBtn.style.color = nowStarred ? "var(--warning)" : "#fff";
+        starBtn.textContent = nowStarred ? "★" : "☆";
+        const favBadge = $("moss-shop-sidebar").querySelector('[data-maisle="favorites"] .mono');
+        if (favBadge) favBadge.textContent = String(state.mossFavorites.length);
+        await api("/api/moss-catalog/favorites", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ favorites: state.mossFavorites }),
+        }).catch(() => {});
+        return;
+      }
+      const addBtn = e.target.closest("[data-madd]");
+      if (addBtn) {
+        const it = state.mossItems.find((x) => x.id === addBtn.dataset.madd);
+        if (!it) return;
+        const text = it.copyPrompt || `${it.name} from ${it.copyright}`;
+        if (it.kind === "style") {
+          state.mossFields.style = state.mossFields.style ? `${state.mossFields.style}, ${text}` : text;
+          renderPromptComposer();
+          toast(`已将画风「${it.name}」加入 MOSS 画风栏`);
+          return;
+        }
+        if (state.mossTarget === "subject") {
+          state.mossFields.subject = text;
+          state.composition.enabled = false;
+          renderPromptComposer();
+          renderComposition();
+          toast(`已将「${it.name}」写入 MOSS 主体栏`);
+        } else if (state.mossTarget === "replace_selected") {
+          state.composition.enabled = true;
+          const idx = state.composition.selectedCharIdx;
+          if (!state.composition.characters[idx]) {
+            state.composition.characters.push({ x: 0.5, y: 0.5, w: 0.4, h: 1.0, scale: "medium", strength: 1.0, prompt: text });
+          } else {
+            state.composition.characters[idx].prompt = text;
+          }
+          renderComposition();
+          renderPromptComposer();
+          toast(`已替换角色 ${CHAR_LETTERS[idx]} 为「${it.name}」`);
+        } else {
+          state.composition.enabled = true;
+          const chars = state.composition.characters;
+          if (chars.length === 1 && !chars[0].prompt.trim()) {
+            chars[0].prompt = text;
+            state.composition.selectedCharIdx = 0;
+          } else if (chars.length < 11) {
+            chars.push({ x: 0.5, y: 0.52, w: 0.35, h: 1.0, scale: "medium", strength: 1.0, prompt: text });
+            const n = chars.length;
+            chars.forEach((c, i) => { c.x = +((i + 1) / (n + 1)).toFixed(2); });
+            state.composition.selectedCharIdx = n - 1;
+          } else {
+            toast("最多支持 11 位角色");
+            return;
+          }
+          renderComposition();
+          renderPromptComposer();
+          renderMossTargetPills();
+          toast(`已添加「${it.name}」为角色 ${CHAR_LETTERS[state.composition.selectedCharIdx]}（共 ${chars.length} 人）`);
+        }
+      }
+    };
+
     // Anima Tag Shop Search
     let tagDebounce = null;
     $("tag-search-input").oninput = (e) => {
       state.tagSearch = e.target.value;
       clearTimeout(tagDebounce);
-      if (!state.tagSearch.trim()) { state.tagSearchHits = []; renderAnimaTagShop(); return; }
+      if (!state.tagSearch.trim()) { state.tagSearchHits = []; renderAnimaSubcats(); loadAnimaTagPage(false); return; }
       tagDebounce = setTimeout(async () => {
-        const res = await api(`/api/tags/search?q=${encodeURIComponent(state.tagSearch.trim())}&limit=90`);
+        const res = await api(`/api/tags/search?q=${encodeURIComponent(state.tagSearch.trim())}&limit=60`);
         state.tagSearchHits = res.results || [];
-        renderAnimaTagShop();
-      }, 180);
+        renderAnimaSubcats();
+        loadAnimaTagPage(false);
+      }, 200);
     };
-    $("tag-space-toggle").onchange = (e) => { state.tagConvertSpaces = e.target.checked; renderAnimaTagShop(); };
+    $("tag-space-toggle").onchange = (e) => { state.tagConvertSpaces = e.target.checked; loadAnimaTagPage(false); };
 
     // MOSS Character Shop Search & Filters
     let mossDebounce = null;
