@@ -19,6 +19,11 @@ import aiohttp
 from aiohttp import web
 from PIL import Image, PngImagePlugin
 
+try:
+    import yaml  # type: ignore
+except Exception:
+    yaml = None
+
 from moss_catalog import MossCharacterCatalog
 from tag_index import TagIndex
 from workflow_builder import (
@@ -171,37 +176,160 @@ def classify_lora(filename: str) -> tuple[str, str, float, float, float]:
     if "darknessmoss" in low:
         return "moss", "slider", 0.3, -0.5, 1.8
     if any(k in low for k in ("moss", "chen bin", "anireal", "sei_moss", "sky02", "lzzy")):
+        if any(k in low for k in ("slider", "depth_control", "4step")):
+            return "moss", "slider", 0.65, -1.0, 1.5
         return "moss", "style", 0.75, 0.0, 1.5
     if "anima" in low or "meion" in low:
-        if any(k in low for k in ("improvement", "rl-v", "detail")):
+        if any(k in low for k in ("improvement", "rl-v", "detail", "boost", "slider", "quality", "masterpiece")):
             return "anima", "slider", 0.60, 0.0, 1.2
+        if any(k in low for k in ("character", "char_", "_char")):
+            return "anima", "character", 0.80, 0.0, 1.2
         return "anima", "style", 0.70, 0.0, 1.2
+    if any(k in low for k in ("detail", "slider", "boost", "angle", "cmpctrl")):
+        return "other", "slider", 0.70, -1.5, 1.5
     return "other", "style", 0.75, -1.5, 1.5
 
 
-def build_lora_item(rel: str, loras_root: Path | None = None) -> dict[str, Any]:
+def get_model_search_dirs(subdir: str) -> list[Path]:
+    """Return ComfyUI's default models/<subdir> plus any extra_model_paths.yaml directories."""
+    dirs: list[Path] = []
+    seen: set[str] = set()
+
+    def add_dir(p: Path) -> None:
+        try:
+            rp = p.resolve()
+        except Exception:
+            rp = p
+        key = str(rp).lower()
+        if key not in seen and rp.is_dir():
+            seen.add(key)
+            dirs.append(rp)
+
+    if COMFY_ROOT:
+        add_dir(COMFY_ROOT / "models" / subdir)
+        extra_yaml = COMFY_ROOT / "extra_model_paths.yaml"
+        if yaml is not None and extra_yaml.is_file():
+            try:
+                cfg_yaml = yaml.safe_load(extra_yaml.read_text(encoding="utf-8", errors="ignore"))
+                if isinstance(cfg_yaml, dict):
+                    key_aliases = {
+                        "diffusion_models": ("diffusion_models", "unet"),
+                        "text_encoders": ("text_encoders", "clip"),
+                    }.get(subdir, (subdir,))
+                    for section in cfg_yaml.values():
+                        if not isinstance(section, dict):
+                            continue
+                        base_raw = section.get("base_path")
+                        base_path = Path(str(base_raw)) if base_raw else COMFY_ROOT
+                        for k in key_aliases:
+                            raw_val = section.get(k)
+                            if not raw_val:
+                                continue
+                            entries = raw_val if isinstance(raw_val, list) else str(raw_val).splitlines()
+                            for line in entries:
+                                item = str(line).strip()
+                                if not item or item.startswith("#"):
+                                    continue
+                                p = Path(item)
+                                if not p.is_absolute():
+                                    p = base_path / p
+                                add_dir(p)
+            except Exception:
+                pass
+
+    if subdir == "loras":
+        extra_cfg = CFG.get("extra_lora_dirs")
+        if isinstance(extra_cfg, str) and extra_cfg.strip():
+            add_dir(Path(extra_cfg.strip()))
+        elif isinstance(extra_cfg, list):
+            for entry in extra_cfg:
+                if str(entry).strip():
+                    add_dir(Path(str(entry).strip()))
+
+    return dirs
+
+
+def find_lora_preview(rel: str, lora_roots: list[Path]) -> Path | None:
+    if not rel or ".." in rel:
+        return None
+    suffixes = (".preview.png", ".preview.webp", ".preview.jpg", ".preview.jpeg", ".png", ".webp", ".jpg", ".jpeg")
+    for root in lora_roots:
+        try:
+            base = (root / rel).resolve()
+            if not base.is_relative_to(root):
+                continue
+        except Exception:
+            continue
+        for sfx in suffixes:
+            cand = base.with_suffix(sfx)
+            if cand.is_file():
+                return cand
+    return None
+
+
+def find_lora_meta_file(rel: str, lora_roots: list[Path]) -> Path | None:
+    if not rel or ".." in rel:
+        return None
+    for root in lora_roots:
+        try:
+            base = (root / rel).resolve()
+            if not base.is_relative_to(root):
+                continue
+        except Exception:
+            continue
+        for sfx in (".json", ".civitai.info"):
+            cand = base.with_suffix(sfx)
+            if cand.is_file():
+                return cand
+    return None
+
+
+def build_lora_item(rel: str, lora_roots: list[Path] | None = None) -> dict[str, Any]:
     stem = Path(rel).stem
     family, category, def_w, min_w, max_w = classify_lora(rel)
-    has_preview = False
+    roots = lora_roots or []
+    preview_file = find_lora_preview(rel, roots)
+    has_preview = preview_file is not None
     triggers: list[str] = []
     note = ""
 
-    if loras_root and loras_root.is_dir():
-        p = loras_root / rel
-        preview_file = p.with_suffix(".preview.png")
-        meta_file = p.with_suffix(".json")
-        has_preview = preview_file.is_file()
-        if meta_file.is_file():
-            try:
-                mj = json.loads(meta_file.read_text(encoding="utf-8", errors="ignore"))
-                tw = mj.get("trainedWords") or mj.get("activation text") or []
-                if isinstance(tw, str):
-                    triggers = [x.strip() for x in tw.split(",") if x.strip()][:6]
-                elif isinstance(tw, list):
-                    triggers = [str(x).strip() for x in tw if str(x).strip()][:6]
-                note = str(mj.get("description") or mj.get("notes") or "").strip()[:140]
-            except Exception:
-                pass
+    meta_file = find_lora_meta_file(rel, roots)
+    if meta_file and meta_file.is_file():
+        try:
+            mj = json.loads(meta_file.read_text(encoding="utf-8", errors="ignore"))
+            tw = mj.get("trainedWords") or mj.get("activation text") or []
+            if isinstance(tw, str):
+                triggers = [x.strip() for x in tw.split(",") if x.strip()][:6]
+            elif isinstance(tw, list):
+                triggers = [str(x).strip() for x in tw if str(x).strip()][:6]
+            note = str(mj.get("description") or mj.get("notes") or "").strip()[:140]
+
+            # Respect NeoForge/A1111 sidecar metadata for model family & preferred weight
+            sd_ver = str(mj.get("sd version") or mj.get("baseModel") or "").strip().lower()
+            if "anima" in sd_ver:
+                family = "anima"
+                min_w, max_w = (min(min_w, 0.0), max(max_w, 1.2))
+            elif "moss" in sd_ver:
+                family = "moss"
+            elif "krea" in sd_ver:
+                family = "krea"
+
+            low_meta = f"{rel} {note}".lower()
+            if any(k in low_meta for k in ("角色", "character", "char_", "_char")) and category != "slider":
+                category = "character"
+
+            pref_w = mj.get("preferred weight")
+            if pref_w not in (None, "", 0, 0.0) and "amateurslider" not in rel.lower():
+                try:
+                    pw = float(pref_w)
+                    if pw != 0.0:
+                        min_w = min(min_w, pw)
+                        max_w = max(max_w, pw)
+                        def_w = pw
+                except (TypeError, ValueError):
+                    pass
+        except Exception:
+            pass
 
     low = rel.lower()
     if "amateurslider" in low:
@@ -235,16 +363,18 @@ def build_lora_item(rel: str, loras_root: Path | None = None) -> dict[str, Any]:
 
 
 def scan_local_files(subdir: str, exts: tuple[str, ...]) -> list[str]:
-    if not COMFY_ROOT:
+    dirs = get_model_search_dirs(subdir)
+    if not dirs:
         return []
-    d = COMFY_ROOT / "models" / subdir
-    if not d.is_dir():
-        return []
-    out: list[str] = []
-    for ext in exts:
-        for p in sorted(d.rglob(ext)):
-            out.append(p.relative_to(d).as_posix())
-    return sorted(set(out))
+    norm_exts = tuple(e.lstrip("*").lower() for e in exts)
+    out: set[str] = set()
+    for d in dirs:
+        for dirpath, _dirnames, filenames in os.walk(d, followlinks=True):
+            for fn in filenames:
+                if fn.lower().endswith(norm_exts):
+                    rel = os.path.relpath(os.path.join(dirpath, fn), d)
+                    out.add(rel)
+    return sorted(out, key=str.lower)
 
 
 def load_moss_styles() -> dict[str, Any]:
@@ -296,7 +426,7 @@ async def discover_from_comfy_api(session: aiohttp.ClientSession, node_name: str
     try:
         data = await fetch_comfy_json(session, f"/object_info/{node_name}", timeout=4.0)
         vals = data.get(node_name, {}).get("input", {}).get("required", {}).get(field_name, [[]])[0]
-        return [str(v).replace("\\", "/") for v in vals] if isinstance(vals, list) else []
+        return [str(v) for v in vals] if isinstance(vals, list) else []
     except Exception:
         return []
 
@@ -363,21 +493,25 @@ async def handle_bootstrap(request: web.Request) -> web.Response:
         if "scheduler" in req_in:
             schedulers = req_in["scheduler"][0]
 
-        # Zero-config fallback: discover models & LoRAs directly from ComfyUI HTTP API when comfy_root is not set
-        if not anima_models:
-            all_unets = await discover_from_comfy_api(session, "UNETLoader", "unet_name")
-            anima_models = [m for m in all_unets if "anima" in m.lower()] or all_unets[:10]
-        if not lora_files:
-            lora_files = await discover_from_comfy_api(session, "LoraLoaderModelOnly", "lora_name")
-        if not upscalers:
-            upscalers = await discover_from_comfy_api(session, "UpscaleModelLoader", "model_name")
-        if not model_patches:
-            model_patches = await discover_from_comfy_api(session, "ModelPatchLoader", "name")
+        # Always merge live ComfyUI object_info with local/extra_model_paths scan
+        api_unets = await discover_from_comfy_api(session, "UNETLoader", "unet_name")
+        if api_unets:
+            api_anima = [m for m in api_unets if "anima" in m.lower()]
+            anima_models = sorted(set(anima_models) | set(api_anima), key=str.lower) or api_unets[:10]
+        api_loras = await discover_from_comfy_api(session, "LoraLoaderModelOnly", "lora_name")
+        if api_loras:
+            lora_files = sorted(set(lora_files) | set(api_loras), key=str.lower)
+        api_upscalers = await discover_from_comfy_api(session, "UpscaleModelLoader", "model_name")
+        if api_upscalers:
+            upscalers = sorted(set(upscalers) | set(api_upscalers), key=str.lower)
+        api_patches = await discover_from_comfy_api(session, "ModelPatchLoader", "name")
+        if api_patches:
+            model_patches = sorted(set(model_patches) | set(api_patches), key=str.lower)
     except Exception:
         pass
 
-    loras_root = (COMFY_ROOT / "models" / "loras") if COMFY_ROOT else None
-    loras = [build_lora_item(f, loras_root) for f in lora_files]
+    lora_roots = get_model_search_dirs("loras")
+    loras = [build_lora_item(f, lora_roots) for f in lora_files]
 
     moss_lib = load_moss_styles()
     presets = load_json_file(PRESETS_FILE, [])
@@ -418,14 +552,11 @@ async def handle_bootstrap(request: web.Request) -> web.Response:
 
 
 async def handle_lora_preview(request: web.Request) -> web.StreamResponse:
-    if not COMFY_ROOT:
-        raise web.HTTPNotFound()
     rel = request.query.get("file", "")
     if not rel or ".." in rel:
         raise web.HTTPBadRequest()
-    loras_root = (COMFY_ROOT / "models" / "loras").resolve()
-    target = (loras_root / rel).with_suffix(".preview.png").resolve()
-    if not str(target).startswith(str(loras_root)) or not target.is_file():
+    target = find_lora_preview(rel, get_model_search_dirs("loras"))
+    if not target:
         raise web.HTTPNotFound()
 
     thumb_dim = request.query.get("thumb", "")

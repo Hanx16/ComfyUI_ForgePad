@@ -1689,12 +1689,14 @@
 
   // -------------------- Modals: LoRA Picker, Presets, Repaint --------------------
   function renderLoraModal() {
+    const allLoras = state.boot?.loras || [];
+    const wfLoras = allLoras.filter((l) => l.family === state.workflow);
     const cats = [
-      ["recommended", state.workflow === "moss" ? "MOSS 推荐" : "Anima 推荐"],
-      ["character", "角色"],
-      ["style", "画风"],
-      ["slider", "滑块"],
-      ["all", "全部本地"],
+      ["recommended", `${state.workflow === "moss" ? "MOSS 推荐" : "Anima 推荐"} (${wfLoras.length})`],
+      ["character", `角色 (${wfLoras.filter((l) => l.category === "character").length})`],
+      ["style", `画风 (${wfLoras.filter((l) => l.category === "style").length})`],
+      ["slider", `滑块 (${wfLoras.filter((l) => l.category === "slider").length})`],
+      ["all", `全部本地 (${allLoras.length})`],
     ];
     $("lora-filter-tabs").innerHTML = cats.map(([k, lbl]) => `
       <button type="button" data-lcat="${k}" class="btn btn-sm ${state.loraCat === k ? "btn-primary" : "btn-ghost"}">${lbl}</button>
@@ -1704,10 +1706,17 @@
     });
 
     const q = state.loraSearch.trim().toLowerCase();
-    const list = (state.boot?.loras || []).filter((l) => {
+    const list = allLoras.filter((l) => {
+      if (q) {
+        return (
+          l.title.toLowerCase().includes(q) ||
+          l.file.toLowerCase().includes(q) ||
+          (l.note || "").toLowerCase().includes(q) ||
+          (l.triggers || []).some((t) => t.toLowerCase().includes(q))
+        );
+      }
       if (state.loraCat === "recommended" && l.family !== state.workflow) return false;
       if (["character", "style", "slider"].includes(state.loraCat) && (l.category !== state.loraCat || l.family !== state.workflow)) return false;
-      if (q && !(l.title.toLowerCase().includes(q) || l.file.toLowerCase().includes(q) || (l.note || "").toLowerCase().includes(q))) return false;
       return true;
     });
 
