@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import gzip
 import hashlib
 import io
 import json
@@ -304,13 +305,40 @@ async def discover_from_comfy_api(session: aiohttp.ClientSession, node_name: str
 
 
 async def handle_index(request: web.Request) -> web.StreamResponse:
-    return web.FileResponse(
-        STATIC_DIR / "index.html",
-        headers={
-            "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
-            "Pragma": "no-cache",
-        },
-    )
+    raw = (STATIC_DIR / "index.html").read_bytes()
+    headers = {
+        "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+        "Pragma": "no-cache",
+    }
+    if "gzip" in request.headers.get("Accept-Encoding", "").lower():
+        headers["Content-Encoding"] = "gzip"
+        return web.Response(body=gzip.compress(raw, compresslevel=6), content_type="text/html", charset="utf-8", headers=headers)
+    return web.Response(body=raw, content_type="text/html", charset="utf-8", headers=headers)
+
+
+async def handle_static_file(request: web.Request) -> web.StreamResponse:
+    rel = request.match_info.get("name", "").lstrip("/")
+    if not rel or ".." in rel:
+        raise web.HTTPBadRequest()
+    static_root = STATIC_DIR.resolve()
+    target = (static_root / rel).resolve()
+    if not target.is_relative_to(static_root) or not target.is_file():
+        raise web.HTTPNotFound()
+    raw = target.read_bytes()
+    ext = target.suffix.lower()
+    ctype = {
+        ".js": "application/javascript",
+        ".css": "text/css",
+        ".html": "text/html",
+        ".json": "application/json",
+        ".svg": "image/svg+xml",
+    }.get(ext, "application/octet-stream")
+    headers = {"Cache-Control": "no-store, no-cache, must-revalidate, max-age=0"}
+    charset = "utf-8" if ext in (".js", ".css", ".html", ".json", ".svg") else None
+    if charset and "gzip" in request.headers.get("Accept-Encoding", "").lower():
+        headers["Content-Encoding"] = "gzip"
+        return web.Response(body=gzip.compress(raw, compresslevel=6), content_type=ctype, charset=charset, headers=headers)
+    return web.Response(body=raw, content_type=ctype, charset=charset, headers=headers)
 
 
 async def handle_bootstrap(request: web.Request) -> web.Response:
@@ -992,7 +1020,7 @@ def create_app() -> web.Application:
     app.on_cleanup.append(on_cleanup)
 
     app.router.add_get("/", handle_index)
-    app.router.add_static("/static", STATIC_DIR, show_index=False)
+    app.router.add_get("/static/{name:.+}", handle_static_file)
 
     app.router.add_get("/api/bootstrap", handle_bootstrap)
     app.router.add_get("/api/lora-preview", handle_lora_preview)

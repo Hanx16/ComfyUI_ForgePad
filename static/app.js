@@ -249,12 +249,22 @@
   }
 
   async function api(url, opts = {}) {
-    const resp = await fetch(url, opts);
-    const text = await resp.text();
-    let data = {};
-    try { data = JSON.parse(text); } catch { data = { raw: text }; }
-    if (!resp.ok) throw new Error(data.error || data.detail || `HTTP ${resp.status}`);
-    return data;
+    const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timeoutMs = opts.timeoutMs || 15000;
+    const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+    try {
+      const fetchOpts = { ...opts };
+      delete fetchOpts.timeoutMs;
+      if (controller && !fetchOpts.signal) fetchOpts.signal = controller.signal;
+      const resp = await fetch(url, fetchOpts);
+      const text = await resp.text();
+      let data = {};
+      try { data = JSON.parse(text); } catch { data = { raw: text }; }
+      if (!resp.ok) throw new Error(data.error || data.detail || `HTTP ${resp.status}`);
+      return data;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   }
 
   function getFields() {
@@ -2420,9 +2430,10 @@
   }
 
   async function init() {
-    bindEvents();
     try {
-      const boot = await api("/api/bootstrap");
+      bindEvents();
+      syncAll();
+      const boot = await api("/api/bootstrap", { timeoutMs: 12000 });
       state.boot = boot;
       state.presets = boot.presets || [];
       state.favoriteTags = boot.favorites || [];
