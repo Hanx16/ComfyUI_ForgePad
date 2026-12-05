@@ -869,6 +869,8 @@ async def handle_ws_proxy(request: web.Request) -> web.WebSocketResponse:
     session: aiohttp.ClientSession = request.app["http"]
     try:
         async with session.ws_connect(f"{COMFY_WS}?clientId={urllib.parse.quote(client_id)}", heartbeat=25) as ws_comfy:
+            await ws_browser.send_json({"type": "forgepad_comfy_online"})
+
             async def comfy_to_browser() -> None:
                 async for msg in ws_comfy:
                     if msg.type == aiohttp.WSMsgType.TEXT:
@@ -941,7 +943,7 @@ async def on_startup(app: web.Application) -> None:
     loop = asyncio.get_running_loop()
     loop.set_exception_handler(_quiet_win_loop_exception)
     connector = aiohttp.TCPConnector(limit=24, keepalive_timeout=30)
-    app["http"] = aiohttp.ClientSession(connector=connector)
+    app["http"] = aiohttp.ClientSession(connector=connector, trust_env=False)
     asyncio.create_task(asyncio.to_thread(TAG_INDEX.load))
     asyncio.create_task(asyncio.to_thread(MOSS_CATALOG.load))
     parent_pid_str = os.environ.get("FORGEPAD_PARENT_PID", "").strip()

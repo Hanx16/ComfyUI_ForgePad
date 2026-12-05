@@ -319,15 +319,31 @@
     ws.binaryType = "arraybuffer";
     state.ws = ws;
 
-    ws.onopen = () => updateStatus("connected");
+    ws.onopen = () => {
+      if (state.boot?.comfyOnline) updateStatus("connected");
+      else updateStatus("booting");
+    };
     ws.onclose = () => {
       updateStatus("disconnected");
-      setTimeout(connectWS, 3000);
+      setTimeout(connectWS, 2500);
     };
     ws.onmessage = async (ev) => {
       if (typeof ev.data === "string") {
         let msg;
         try { msg = JSON.parse(ev.data); } catch { return; }
+        if (msg.type === "forgepad_error") {
+          if (state.boot) state.boot.comfyOnline = false;
+          updateStatus("offline");
+          startOfflineRecoveryPoll();
+          return;
+        }
+        if (msg.type === "forgepad_comfy_online" || msg.type === "status") {
+          if (!state.boot?.comfyOnline) {
+            await refreshBootstrapFromComfy();
+          } else {
+            updateStatus("connected");
+          }
+        }
         handleWsJson(msg);
       } else {
         // Binary live preview frame: byte 0 = format (1=jpeg, 2=png), rest = image bytes
@@ -395,6 +411,47 @@
     }
   }
 
+  let offlinePollTimer = null;
+
+  function startOfflineRecoveryPoll() {
+    if (offlinePollTimer) return;
+    offlinePollTimer = setInterval(async () => {
+      if (state.boot?.comfyOnline) {
+        clearInterval(offlinePollTimer);
+        offlinePollTimer = null;
+        return;
+      }
+      await refreshBootstrapFromComfy();
+    }, 3000);
+  }
+
+  async function refreshBootstrapFromComfy() {
+    try {
+      const boot = await api("/api/bootstrap");
+      if (!boot.comfyOnline) {
+        updateStatus("offline");
+        startOfflineRecoveryPoll();
+        return false;
+      }
+      const wasOffline = !state.boot?.comfyOnline;
+      state.boot = boot;
+      populateDropdownsFromBoot(boot);
+      if (offlinePollTimer) {
+        clearInterval(offlinePollTimer);
+        offlinePollTimer = null;
+      }
+      updateStatus("connected");
+      if (wasOffline) {
+        syncAll();
+        toast("已自动连接至 ComfyUI 后端");
+      }
+      return true;
+    } catch {
+      updateStatus("offline");
+      return false;
+    }
+  }
+
   function updateStatus(mode) {
     const dot = $("status-dot");
     const txt = $("status-text");
@@ -405,12 +462,15 @@
       dot.className = "status-dot";
       const gpu = state.boot.systemStats?.devices?.[0]?.name?.split(":")[0] || "GPU 就绪";
       txt.textContent = `ComfyUI 已连接 · ${gpu}`;
+    } else if (mode === "booting") {
+      dot.className = "status-dot warn";
+      txt.textContent = "等待 ComfyUI 启动完成（自动重连中）...";
     } else if (mode === "disconnected") {
-      dot.className = "status-dot err";
-      txt.textContent = "WebSocket 重连中...";
+      dot.className = "status-dot warn";
+      txt.textContent = "连接断开，正在自动重连...";
     } else {
       dot.className = "status-dot err";
-      txt.textContent = "ComfyUI 未启动 (127.0.0.1:8188)";
+      txt.textContent = "等待 ComfyUI 上线 (127.0.0.1:8188 · 每 3 秒自动重连)";
     }
   }
 
@@ -2309,6 +2369,26 @@
     };
   }
 
+  function populateDropdownsFromBoot(boot) {
+    const models = boot.animaModels?.length ? boot.animaModels : ["anima-base-v1.0.safetensors"];
+    $("anima-checkpoint").innerHTML = models.map((m) => `<option value="${escapeAttr(m)}">${escapeHtml(m)}</option>`).join("");
+    if (!models.includes(state.animaCheckpoint)) {
+      state.animaCheckpoint = models.includes("anima-base-v1.0.safetensors") ? "anima-base-v1.0.safetensors" : models[0];
+    }
+
+    const upscalers = [...(boot.upscalers || []), "latent_bislerp", "latent_nearest"];
+    $("hires-upscaler").innerHTML = upscalers.map((u) => {
+      const lbl = u === "latent_bislerp" ? "Latent 放大 (bislerp · 省显存)" : u === "latent_nearest" ? "Latent 放大 (nearest-exact)" : `${u} (像素超分)`;
+      return `<option value="${escapeAttr(u)}">${escapeHtml(lbl)}</option>`;
+    }).join("");
+    if (!upscalers.includes(state.hires.upscaler)) {
+      state.hires.upscaler = upscalers[0];
+    }
+
+    $("sampler-select").innerHTML = (boot.samplers || ["er_sde", "euler"]).map((s) => `<option value="${escapeAttr(s)}">${escapeHtml(s)}</option>`).join("");
+    $("scheduler-select").innerHTML = (boot.schedulers || ["simple", "normal"]).map((s) => `<option value="${escapeAttr(s)}">${escapeHtml(s)}</option>`).join("");
+  }
+
   async function init() {
     bindEvents();
     try {
@@ -2323,27 +2403,15 @@
         state.lastSeed = state.history[0].seed;
       }
 
-      // Populate dropdowns
-      const models = boot.animaModels?.length ? boot.animaModels : ["anima-base-v1.0.safetensors"];
-      $("anima-checkpoint").innerHTML = models.map((m) => `<option value="${escapeAttr(m)}">${escapeHtml(m)}</option>`).join("");
-      state.animaCheckpoint = models.includes("anima-base-v1.0.safetensors") ? "anima-base-v1.0.safetensors" : models[0];
-
-      const upscalers = [...(boot.upscalers || []), "latent_bislerp", "latent_nearest"];
-      $("hires-upscaler").innerHTML = upscalers.map((u) => {
-        const lbl = u === "latent_bislerp" ? "Latent 放大 (bislerp · 省显存)" : u === "latent_nearest" ? "Latent 放大 (nearest-exact)" : `${u} (像素超分)`;
-        return `<option value="${escapeAttr(u)}">${escapeHtml(lbl)}</option>`;
-      }).join("");
-      state.hires.upscaler = upscalers[0];
-
-      $("sampler-select").innerHTML = (boot.samplers || ["er_sde", "euler"]).map((s) => `<option value="${escapeAttr(s)}">${escapeHtml(s)}</option>`).join("");
-      $("scheduler-select").innerHTML = (boot.schedulers || ["simple", "normal"]).map((s) => `<option value="${escapeAttr(s)}">${escapeHtml(s)}</option>`).join("");
+      populateDropdownsFromBoot(boot);
 
       if (boot.previewWarning) {
         $("preview-warning-banner").classList.remove("hidden");
       }
 
       syncAll();
-      updateStatus(boot.comfyOnline ? "connected" : "offline");
+      updateStatus(boot.comfyOnline ? "connected" : "booting");
+      if (!boot.comfyOnline) startOfflineRecoveryPoll();
       connectWS();
     } catch (e) {
       toast(`初始化失败：${e.message}`);
