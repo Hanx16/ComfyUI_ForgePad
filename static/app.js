@@ -4,6 +4,13 @@
   const $ = (id) => document.getElementById(id);
   const CLIENT_ID = "fp_" + Math.random().toString(36).slice(2, 10);
 
+  function safeStorageGet(key, fallback = null) {
+    try { return window.localStorage.getItem(key); } catch { return fallback; }
+  }
+  function safeStorageSet(key, val) {
+    try { window.localStorage.setItem(key, val); } catch { /* ignore Safari private mode */ }
+  }
+
   const ASPECT_PRESETS = [
     { id: "3:4", w: 896, h: 1152, rw: 16, rh: 22 },
     { id: "2:3", w: 832, h: 1216, rw: 14, rh: 22 },
@@ -196,7 +203,7 @@
     tagLoaded: false,
     tagAisle: "c0",
     tagSubcat: "",
-    tagShowAllSubcats: false,
+    tagShowAllSubcats: true,
     tagItems: [],
     tagItemsTotal: 0,
     tagHasMore: false,
@@ -228,7 +235,9 @@
     // Repaint modal
     repaintBoxKey: "left",
     repaintDenoise: 0.65,
-    stripMetadata: localStorage.getItem("forgepad_strip_meta") !== "0",
+    stripMetadata: safeStorageGet("forgepad_strip_meta") !== "0",
+    wsConnected: false,
+    lastErrorText: "",
   };
 
   function toast(msg) {
@@ -320,12 +329,19 @@
     state.ws = ws;
 
     ws.onopen = () => {
+      state.wsConnected = true;
       if (state.boot?.comfyOnline) updateStatus("connected");
       else updateStatus("booting");
     };
+    ws.onerror = () => {
+      state.wsConnected = false;
+      if (state.boot?.comfyOnline) updateStatus("http_only");
+    };
     ws.onclose = () => {
-      updateStatus("disconnected");
-      setTimeout(connectWS, 2500);
+      state.wsConnected = false;
+      if (state.boot?.comfyOnline) updateStatus("http_only");
+      else updateStatus("disconnected");
+      setTimeout(connectWS, 3000);
     };
     ws.onmessage = async (ev) => {
       if (typeof ev.data === "string") {
@@ -462,15 +478,21 @@
       dot.className = "status-dot";
       const gpu = state.boot.systemStats?.devices?.[0]?.name?.split(":")[0] || "GPU 就绪";
       txt.textContent = `ComfyUI 已连接 · ${gpu}`;
+    } else if (mode === "http_only" && state.boot?.comfyOnline) {
+      dot.className = "status-dot";
+      txt.textContent = "ComfyUI 已连接 (HTTP 兼容模式 · 可正常出图，若开代理请绕过局域网)";
     } else if (mode === "booting") {
       dot.className = "status-dot warn";
       txt.textContent = "等待 ComfyUI 启动完成（自动重连中）...";
     } else if (mode === "disconnected") {
       dot.className = "status-dot warn";
-      txt.textContent = "连接断开，正在自动重连...";
+      txt.textContent = "连接断开，点击此处重连...";
+    } else if (mode === "error") {
+      dot.className = "status-dot err";
+      txt.textContent = `连接异常：${state.lastErrorText || "未知错误"}（点此重试）`;
     } else {
       dot.className = "status-dot err";
-      txt.textContent = "等待 ComfyUI 上线 (127.0.0.1:8188 · 每 3 秒自动重连)";
+      txt.textContent = "等待 ComfyUI 上线 (点此立即重连)";
     }
   }
 
@@ -1363,7 +1385,6 @@
     subWrap.querySelectorAll("[data-tsub]").forEach((btn) => {
       btn.onclick = () => {
         state.tagSubcat = btn.dataset.tsub;
-        state.tagShowAllSubcats = false;
         renderAnimaSubcats();
         loadAnimaTagPage(false);
       };
@@ -1391,7 +1412,6 @@
     document.querySelectorAll("[data-taisle]").forEach((btn) => {
       btn.onclick = () => {
         state.tagAisle = btn.dataset.taisle;
-        state.tagShowAllSubcats = false;
         const cat = state.tagCategories.find((c) => c.id === state.tagAisle);
         state.tagSubcat = cat?.subcats?.[0]?.id || "all";
         state.tagSearch = "";
@@ -1970,11 +1990,21 @@
     $("btn-theme-toggle").onclick = () => {
       const light = document.body.classList.toggle("theme-light");
       $("btn-theme-toggle").textContent = light ? "☾" : "☀";
-      localStorage.setItem("forgepad_theme", light ? "light" : "dark");
+      safeStorageSet("forgepad_theme", light ? "light" : "dark");
     };
-    if (localStorage.getItem("forgepad_theme") === "light") {
+    if (safeStorageGet("forgepad_theme") === "light") {
       document.body.classList.add("theme-light");
       $("btn-theme-toggle").textContent = "☾";
+    }
+
+    const statusRow = $("status-row");
+    if (statusRow) {
+      statusRow.onclick = async () => {
+        toast("正在重新探测 ComfyUI 连接...");
+        const ok = await refreshBootstrapFromComfy();
+        if (ok && !state.wsConnected) connectWS();
+        if (!ok) toast("ComfyUI 仍未响应，请检查电脑端是否已启动");
+      };
     }
 
     $("btn-dismiss-warn").onclick = () => $("preview-warning-banner").classList.add("hidden");
@@ -2098,7 +2128,7 @@
     $("strip-meta-toggle").checked = state.stripMetadata;
     $("strip-meta-toggle").onchange = (e) => {
       state.stripMetadata = e.target.checked;
-      localStorage.setItem("forgepad_strip_meta", state.stripMetadata ? "1" : "0");
+      safeStorageSet("forgepad_strip_meta", state.stripMetadata ? "1" : "0");
       renderStage();
       toast(state.stripMetadata ? "已开启：自动无损抹除出图元数据（防泄露提示词与工作流）" : "已关闭元数据抹除（保留 ComfyUI 原始 PNG 信息）");
     };
@@ -2414,9 +2444,17 @@
       if (!boot.comfyOnline) startOfflineRecoveryPoll();
       connectWS();
     } catch (e) {
-      toast(`初始化失败：${e.message}`);
+      state.lastErrorText = e?.message || String(e);
+      updateStatus("error");
+      toast(`初始化失败：${state.lastErrorText}`);
     }
   }
+
+  window.addEventListener("error", (ev) => {
+    state.lastErrorText = ev?.message || "前端脚本异常";
+    const t = $("status-text");
+    if (t) t.textContent = `前端异常：${state.lastErrorText}`;
+  });
 
   init();
 })();

@@ -7,7 +7,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="ForgePad" />
   <title>ForgePad — ComfyUI 移动端抽卡工作台</title>
-  <link rel="stylesheet" href="/static/styles.css?v=2" />
+  <link rel="stylesheet" href="/static/styles.css?v=3" />
 </head>
 <body>
   <!-- Header -->
@@ -19,7 +19,7 @@
           <span class="brand-name">ForgePad</span>
           <span class="pill">单张模式 · Batch 1</span>
         </div>
-        <div class="status-row">
+        <div class="status-row" id="status-row" style="cursor:pointer;" title="点击重新检测并连接 ComfyUI">
           <span id="status-dot" class="status-dot"></span>
           <span id="status-text" class="truncate">正在连接本机 ComfyUI...</span>
         </div>
@@ -619,6 +619,6 @@
   <!-- Toast -->
   <div id="toast" class="toast hidden"></div>
 
-  <script src="/static/app.js?v=2"></script>
+  <script src="/static/app.js?v=3"></script>
 </body>
 </html>

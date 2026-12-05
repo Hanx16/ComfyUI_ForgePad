@@ -300,7 +300,13 @@ async def discover_from_comfy_api(session: aiohttp.ClientSession, node_name: str
 
 
 async def handle_index(request: web.Request) -> web.StreamResponse:
-    return web.FileResponse(STATIC_DIR / "index.html")
+    return web.FileResponse(
+        STATIC_DIR / "index.html",
+        headers={
+            "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+            "Pragma": "no-cache",
+        },
+    )
 
 
 async def handle_bootstrap(request: web.Request) -> web.Response:
@@ -374,7 +380,8 @@ async def handle_bootstrap(request: web.Request) -> web.Response:
                 "totalCharacters": MOSS_CATALOG.total_characters,
                 "totalStyles": MOSS_CATALOG.total_styles,
             },
-        }
+        },
+        headers={"Cache-Control": "no-store, max-age=0"},
     )
 
 
@@ -863,12 +870,14 @@ async def handle_image_proxy(request: web.Request) -> web.StreamResponse:
 
 async def handle_ws_proxy(request: web.Request) -> web.WebSocketResponse:
     client_id = request.match_info["client_id"]
+    peer = request.remote or "unknown"
     ws_browser = web.WebSocketResponse(heartbeat=25)
     await ws_browser.prepare(request)
 
     session: aiohttp.ClientSession = request.app["http"]
     try:
         async with session.ws_connect(f"{COMFY_WS}?clientId={urllib.parse.quote(client_id)}", heartbeat=25) as ws_comfy:
+            print(f"[ForgePad][WS] {peer} connected -> ComfyUI ({client_id})")
             await ws_browser.send_json({"type": "forgepad_comfy_online"})
 
             async def comfy_to_browser() -> None:
