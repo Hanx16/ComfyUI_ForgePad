@@ -80,6 +80,8 @@ MOSS_THUMB_CACHE.mkdir(parents=True, exist_ok=True)
 HF_SPACE_BASE = str(CFG.get("hf_mirror", "https://huggingface.co")).rstrip("/") + "/spaces/hide1/MOSS-Image-Character-Catalog/resolve/main"
 
 PENDING_META: dict[str, dict[str, Any]] = {}
+MOSS_SYNC_LOCK = asyncio.Lock()
+MOSS_SYNC_STATE: dict[str, Any] = {"running": False, "lastError": "", "lastSyncedAt": 0, "source": ""}
 TAG_INDEX = TagIndex(
     zh_yaml_path=str(CFG.get("tag_zh_yaml") or (DATA_DIR / "zh_CN.yaml")),
     danbooru_csv_path=str(CFG.get("tag_danbooru_csv") or (DATA_DIR / "danbooru_2025.csv")),
@@ -428,6 +430,76 @@ async def handle_moss_catalog_favorites(request: web.Request) -> web.Response:
     favs = [str(x).strip() for x in (body.get("favorites") or []) if str(x).strip()]
     save_json_file(MOSS_FAVORITES_FILE, favs)
     return web.json_response({"ok": True, "favorites": favs})
+
+
+async def handle_moss_catalog_sync_status(request: web.Request) -> web.Response:
+    return web.json_response({**MOSS_SYNC_STATE, "available": MOSS_CATALOG.loaded})
+
+
+async def handle_moss_catalog_sync(request: web.Request) -> web.Response:
+    """Download latest MOSS Character Catalog gzip from HF / mirror and reload index in memory."""
+    if MOSS_SYNC_LOCK.locked():
+        return web.json_response({"ok": False, "running": True, "error": "角色库正在同步中，请稍候"}, status=409)
+
+    async with MOSS_SYNC_LOCK:
+        MOSS_SYNC_STATE["running"] = True
+        MOSS_SYNC_STATE["lastError"] = ""
+        rel = "spaces/hide1/MOSS-Image-Character-Catalog/resolve/main/catalog.json.gz"
+        candidates = []
+        for base in (
+            str(CFG.get("hf_mirror", "")).rstrip("/"),
+            "https://huggingface.co",
+            "https://hf-mirror.com",
+        ):
+            if base and base not in candidates:
+                candidates.append(base)
+
+        dst = MOSS_CATALOG.gz_path
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        tmp = dst.with_suffix(".gz.tmp")
+        session: aiohttp.ClientSession = request.app["http"]
+        errors: list[str] = []
+
+        try:
+            for base in candidates:
+                url = f"{base}/{rel}"
+                try:
+                    async with session.get(
+                        url,
+                        timeout=aiohttp.ClientTimeout(total=120.0),
+                        headers={"User-Agent": "Mozilla/5.0"},
+                    ) as resp:
+                        if resp.status != 200:
+                            errors.append(f"{base}: HTTP {resp.status}")
+                            continue
+                        with open(tmp, "wb") as f:
+                            async for chunk in resp.content.iter_chunked(262144):
+                                f.write(chunk)
+                    if tmp.stat().st_size < 100_000:
+                        errors.append(f"{base}: downloaded file too small")
+                        tmp.unlink(missing_ok=True)
+                        continue
+                    tmp.replace(dst)
+                    await asyncio.to_thread(MOSS_CATALOG.reload)
+                    MOSS_SYNC_STATE["lastSyncedAt"] = int(time.time())
+                    MOSS_SYNC_STATE["source"] = base
+                    return web.json_response(
+                        {
+                            "ok": True,
+                            "source": base,
+                            "sizeMb": round(dst.stat().st_size / (1024 * 1024), 2),
+                            "summary": MOSS_CATALOG.summary(),
+                        }
+                    )
+                except Exception as exc:
+                    errors.append(f"{base}: {exc}")
+                    tmp.unlink(missing_ok=True)
+
+            err_msg = "; ".join(errors) or "无法连接到任何镜像源"
+            MOSS_SYNC_STATE["lastError"] = err_msg
+            return web.json_response({"ok": False, "error": err_msg}, status=502)
+        finally:
+            MOSS_SYNC_STATE["running"] = False
 
 
 async def handle_moss_catalog_thumb(request: web.Request) -> web.StreamResponse:
@@ -808,6 +880,8 @@ def create_app() -> web.Application:
     app.router.add_get("/api/moss-catalog/summary", handle_moss_catalog_summary)
     app.router.add_get("/api/moss-catalog/browse", handle_moss_catalog_browse)
     app.router.add_post("/api/moss-catalog/favorites", handle_moss_catalog_favorites)
+    app.router.add_get("/api/moss-catalog/sync-status", handle_moss_catalog_sync_status)
+    app.router.add_post("/api/moss-catalog/sync", handle_moss_catalog_sync)
     app.router.add_get("/api/moss-catalog/thumb", handle_moss_catalog_thumb)
     app.router.add_get("/api/presets", handle_get_presets)
     app.router.add_post("/api/presets", handle_save_preset)

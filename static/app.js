@@ -212,6 +212,7 @@
     mossItems: [],
     mossTarget: "add_comp", // 'subject' | 'add_comp' | 'replace_selected'
     mossFavorites: [],
+    mossSyncing: false,
     // LoRA picker
     loraCat: "recommended",
     loraSearch: "",
@@ -1326,13 +1327,59 @@
   }
 
   // -------------------- Storefront B: MOSS Character Catalog (34,249) --------------------
+  function applyMossSummaryUI(summary) {
+    state.mossSummary = summary;
+    $("moss-char-gender").innerHTML = `<option value="all">全部性别</option>` + (summary.genders || []).map((g) => `<option value="${escapeAttr(g)}">${escapeHtml(g)}</option>`).join("");
+    $("moss-char-hair").innerHTML = `<option value="all">全部发色</option>` + (summary.hairColors || []).map((h) => `<option value="${escapeAttr(h)}">${escapeHtml(h)}</option>`).join("");
+    $("moss-catalog-total-badge").textContent = summary.available
+      ? `角色 ${summary.totalCharacters.toLocaleString()} · 画风 ${summary.totalStyles}`
+      : "尚未拉取本地角色库";
+  }
+
+  async function syncMossCatalog(isAuto = false) {
+    if (state.mossSyncing) return;
+    state.mossSyncing = true;
+    const btn = $("btn-sync-moss-catalog");
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "拉取中...";
+    }
+    if (isAuto) {
+      $("moss-aisle-title").textContent = "正在首次自动拉取 MOSS 角色库...";
+      $("moss-char-grid").innerHTML = `<div class="muted text-sm" style="grid-column:1/-1;text-align:center;padding:42px;">正在从 Hugging Face / 国内镜像自动下载约 7 MB 角色索引并建库，预计耗时 5–15 秒，请稍候...</div>`;
+    } else {
+      toast("正在拉取最新 MOSS 角色库（约 7 MB）...");
+    }
+    try {
+      const res = await api("/api/moss-catalog/sync", { method: "POST" });
+      applyMossSummaryUI(res.summary);
+      state.mossPage = 1;
+      await fetchMossBrowsePage();
+      toast(`角色库已更新：${res.summary.totalCharacters.toLocaleString()} 角色（来源 ${res.source}）`);
+    } catch (e) {
+      toast(`自动拉取失败：${e.message}`);
+      if (!state.mossSummary?.available) {
+        $("moss-aisle-title").textContent = "角色库拉取失败";
+        $("moss-char-grid").innerHTML = `<div class="muted text-sm" style="grid-column:1/-1;text-align:center;padding:36px;">拉取失败：${escapeHtml(e.message)}。请检查网络后点击右上角「拉取 / 更新角色库」重试。</div>`;
+      }
+    } finally {
+      state.mossSyncing = false;
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "拉取 / 更新角色库";
+      }
+    }
+  }
+
   async function loadMossCatalogIfNeeded() {
-    if (!state.mossSummary) {
+    if (!state.mossSummary || !state.mossSummary.available) {
       try {
-        state.mossSummary = await api("/api/moss-catalog/summary");
-        $("moss-char-gender").innerHTML = `<option value="all">全部性别</option>` + (state.mossSummary.genders || []).map((g) => `<option value="${escapeAttr(g)}">${escapeHtml(g)}</option>`).join("");
-        $("moss-char-hair").innerHTML = `<option value="all">全部发色</option>` + (state.mossSummary.hairColors || []).map((h) => `<option value="${escapeAttr(h)}">${escapeHtml(h)}</option>`).join("");
-        $("moss-catalog-total-badge").textContent = `角色 ${state.mossSummary.totalCharacters.toLocaleString()} · 画风 ${state.mossSummary.totalStyles}`;
+        const sum = await api("/api/moss-catalog/summary");
+        applyMossSummaryUI(sum);
+        if (!sum.available) {
+          await syncMossCatalog(true);
+          return;
+        }
       } catch (e) {
         toast(`加载 MOSS 角色库失败：${e.message}`);
         return;
@@ -2010,6 +2057,7 @@
     $("moss-char-hair").onchange = (e) => { state.mossHair = e.target.value; state.mossPage = 1; fetchMossBrowsePage(); };
     $("moss-page-prev").onclick = () => { if (state.mossPage > 1) { state.mossPage -= 1; fetchMossBrowsePage(); } };
     $("moss-page-next").onclick = () => { state.mossPage += 1; fetchMossBrowsePage(); };
+    $("btn-sync-moss-catalog").onclick = () => syncMossCatalog(false);
 
     // LoRA Modal
     $("btn-open-lora-drawer").onclick = () => { $("lora-modal").classList.remove("hidden"); renderLoraModal(); };

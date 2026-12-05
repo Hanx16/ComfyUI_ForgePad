@@ -23,6 +23,10 @@ class MossCharacterCatalog:
         self.total_styles = 0
         self.loaded = False
 
+    def reload(self) -> None:
+        self.loaded = False
+        self.load()
+
     def load(self) -> None:
         if self.loaded or not self.gz_path.is_file():
             return

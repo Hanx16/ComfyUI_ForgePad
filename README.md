@@ -20,7 +20,7 @@
   - **Anima**：支持 1~2 位角色，提供「空间句直出（默认，自动防分屏）」「区域条件强隔离（进阶）」以及「成图后单人局部重绘（`anima-lllite-inpainting-v2`，支持独立挂角色 LoRA）」。
 - **商店式标签超市 & MOSS 角色商店**：
   - **Anima 标签超市**：可挂载本地中文分类词表（`zh_CN.yaml`）与 Danbooru 词库（`danbooru_2025.csv`），像逛商店一样按 11 大类挑词，支持中英检索、收藏夹、智能归栏与下划线自动转空格。
-  - **MOSS 角色商店**：支持一键拉取 [MOSS-Image-Character-Catalog](https://huggingface.co/spaces/hide1/MOSS-Image-Character-Catalog)（3.4 万+ 角色与画风）建本地索引，按作品/发色/性别逛店并一键加入多人站位。
+  - **MOSS 角色商店**：内置网页自动拉取与一键更新 [MOSS-Image-Character-Catalog](https://huggingface.co/spaces/hide1/MOSS-Image-Character-Catalog)（3.4 万+ 角色与画风），首次打开自动下载建本地索引，按作品/发色/性别逛店并一键加入多人站位。
 - **完整抽卡增强能力**：
   - **实时采样中间预览**：自动在每次提交时启用 ComfyUI `latent2rgb` 实时预览，零显存开销，无需修改 ComfyUI 启动参数。
   - **高清修复 / 重绘（Hires. fix）**：支持像素超分模型（如 `RealESRGAN_x4plus.pth`）与省显存 Latent 放大，自动启用 `VAEDecodeTiled`。
