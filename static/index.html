@@ -1,0 +1,612 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="ForgePad" />
+  <title>ForgePad — ComfyUI 移动端抽卡工作台</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <!-- Header -->
+  <header class="app-header">
+    <div class="brand-group">
+      <div class="brand-logo">FP</div>
+      <div style="min-width:0">
+        <div class="brand-title-row">
+          <span class="brand-name">ForgePad</span>
+          <span class="pill">单张模式 · Batch 1</span>
+        </div>
+        <div class="status-row">
+          <span id="status-dot" class="status-dot"></span>
+          <span id="status-text" class="truncate">正在连接本机 ComfyUI...</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="header-actions">
+      <!-- View switcher: Studio vs Anima Tag Shop / MOSS Character Shop -->
+      <div class="seg">
+        <button id="view-btn-studio" type="button" class="seg-btn active">抽卡工作台</button>
+        <button id="view-btn-shop" type="button" class="seg-btn">
+          <span id="shop-tab-label">标签超市</span>
+        </button>
+      </div>
+
+      <button id="btn-open-presets" type="button" class="btn btn-secondary">
+        <span>预设</span>
+        <span id="preset-count-pill" class="pill mono">0</span>
+      </button>
+      <button id="btn-save-preset" type="button" class="btn btn-ghost">+ 存预设</button>
+
+      <!-- Workflow Switcher -->
+      <div class="seg">
+        <button id="wf-btn-anima" type="button" class="seg-btn active">Anima</button>
+        <button id="wf-btn-moss" type="button" class="seg-btn">MOSS Image</button>
+      </div>
+
+      <button id="btn-theme-toggle" type="button" class="btn btn-ghost btn-icon" title="切换浅色/深色主题">☀</button>
+    </div>
+  </header>
+
+  <!-- Optional preview-method warning banner -->
+  <div id="preview-warning-banner" class="notice-banner hidden">
+    <span>提示：当前 ComfyUI 启动参数未开启 <code>--preview-method latent2rgb</code>，采样时仅显示进度条；用 <code>start_forgepad.ps1</code> 或重启 ComfyUI 加上该参数即可开启实时中间预览图。</span>
+    <button id="btn-dismiss-warn" type="button" class="btn btn-sm btn-ghost">知道了</button>
+  </div>
+
+  <!-- ========================================================= -->
+  <!-- VIEW 1: STUDIO                                            -->
+  <!-- ========================================================= -->
+  <div id="view-studio">
+    <div class="mobile-tabs">
+      <button id="mtab-create" type="button" class="btn btn-primary">提示词与参数</button>
+      <button id="mtab-result" type="button" class="btn btn-secondary">出图与记录 (<span id="mtab-count">0</span>)</button>
+    </div>
+
+    <div id="studio-grid" class="studio-grid mobile-show-create">
+      <!-- LEFT: Controls -->
+      <section class="pane-controls">
+
+        <!-- 1. Model / Preset -->
+        <div class="card">
+          <div class="card-head">
+            <span id="model-section-label" class="card-title">Anima 底模选择</span>
+            <span id="workflow-arch-badge" class="text-xs mono muted">Qwen3-0.6B · Qwen-Image VAE</span>
+          </div>
+
+          <div id="anima-model-panel">
+            <select id="anima-checkpoint"></select>
+          </div>
+
+          <div id="moss-preset-panel" class="hidden" style="display:flex;flex-direction:column;gap:8px;">
+            <div class="row-between text-xs">
+              <span class="mono muted truncate">moss_image_base_int8_convrot</span>
+              <label class="row" style="gap:5px;cursor:pointer;">
+                <input id="moss-turbo-toggle" type="checkbox" style="width:16px;height:16px;" />
+                <span>4步 Turbo</span>
+              </label>
+            </div>
+            <div id="moss-preset-chips" class="grid-3"></div>
+          </div>
+        </div>
+
+        <!-- 2. Structured Prompt Composer -->
+        <div class="card">
+          <div class="card-head">
+            <div class="row">
+              <span class="card-title">正向提示词</span>
+              <div class="seg">
+                <button id="pmode-structured" type="button" class="seg-btn active" style="padding:4px 8px;">分栏引导</button>
+                <button id="pmode-raw" type="button" class="seg-btn" style="padding:4px 8px;">合并文本</button>
+              </div>
+            </div>
+            <div class="row">
+              <button id="btn-go-shop" type="button" class="btn btn-sm btn-primary">逛标签超市 →</button>
+              <button id="btn-copy-compiled" type="button" class="btn btn-sm btn-secondary">复制</button>
+            </div>
+          </div>
+
+          <div id="prompt-order-banner" class="sub-box text-xs muted"></div>
+
+          <div id="structured-fields" style="display:flex;flex-direction:column;gap:8px;"></div>
+
+          <div id="raw-prompt-wrap" class="hidden">
+            <textarea id="raw-prompt-input" rows="5" placeholder="自由输入完整提示词..."></textarea>
+          </div>
+
+          <div class="sub-box">
+            <div class="row-between text-xs muted">
+              <span>实际提交提示词预览</span>
+              <span id="compiled-len" class="mono">0 字符</span>
+            </div>
+            <div id="compiled-preview" class="text-xs mono" style="word-break:break-word;opacity:0.9;"></div>
+          </div>
+
+          <!-- Negative Prompt -->
+          <div style="border-top:1px solid var(--border-soft);padding-top:8px;">
+            <button id="toggle-neg-btn" type="button" class="row-between" style="width:100%;font-size:12px;color:var(--muted);font-weight:600;">
+              <span class="row">
+                <span>负向提示词 (Negative Prompt)</span>
+                <span id="neg-status-pill" class="pill">已填</span>
+              </span>
+              <span id="neg-chevron">▾</span>
+            </button>
+            <div id="neg-wrapper" style="margin-top:8px;display:flex;flex-direction:column;gap:6px;">
+              <textarea id="neg-input" rows="2" placeholder="可选：输入要压制的元素..."></textarea>
+              <div id="neg-quick-chips" class="row-wrap"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 3. Composition & Multi-Character Positioning (Single Wallpaper + Multi-Char) -->
+        <div class="card">
+          <div class="card-head">
+            <label class="row" style="cursor:pointer;">
+              <input id="comp-toggle" type="checkbox" style="width:16px;height:16px;" />
+              <span class="card-title" style="color:var(--fg);">构图与人物站位（单人壁纸 / 多人）</span>
+            </label>
+            <span id="comp-badge" class="pill">未开启</span>
+          </div>
+
+          <div id="comp-body" class="hidden" style="display:flex;flex-direction:column;gap:10px;border-top:1px solid var(--border-soft);padding-top:10px;">
+            <!-- Quick Composition Presets -->
+            <div>
+              <div class="text-xs muted" style="margin-bottom:6px;">一键构图预设（单人横屏留白 / 多人站位）：</div>
+              <div id="comp-preset-chips" class="row-wrap"></div>
+            </div>
+
+            <!-- Interactive 5x5 Grid Canvas -->
+            <div class="comp-canvas-wrap">
+              <div id="comp-grid" class="comp-grid"></div>
+            </div>
+            <div class="row-between text-xs muted">
+              <span id="comp-grid-hint">点击 5×5 网格任意位置，移动当前选中的角色</span>
+              <button id="btn-add-comp-char" type="button" class="btn btn-sm btn-secondary">+ 添加角色</button>
+            </div>
+
+            <!-- Character Slot Cards -->
+            <div id="comp-char-list" style="display:flex;flex-direction:column;gap:8px;"></div>
+
+            <!-- Route Selection (Anima offers multiple routes with pros/cons; MOSS locks Spatial Prose) -->
+            <div id="comp-route-section" style="display:flex;flex-direction:column;gap:6px;">
+              <div class="text-xs muted" id="comp-route-heading">执行路线说明</div>
+              <div id="comp-route-options" style="display:flex;flex-direction:column;gap:6px;"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 4. Anima ControlNet (LLLite) -->
+        <div id="controlnet-card" class="card">
+          <div class="card-head">
+            <label class="row" style="cursor:pointer;">
+              <input id="cn-toggle" type="checkbox" style="width:16px;height:16px;" />
+              <span class="card-title" style="color:var(--fg);">ControlNet · Anima LLLite</span>
+            </label>
+            <div class="row">
+              <span id="cn-status-badge" class="pill">未开启</span>
+              <button id="btn-add-cn-unit" type="button" class="btn btn-sm btn-secondary hidden">+ 叠单元</button>
+            </div>
+          </div>
+          <div id="cn-body" class="hidden" style="display:flex;flex-direction:column;gap:10px;border-top:1px solid var(--border-soft);padding-top:10px;">
+            <div class="text-xs muted">支持从 iPad 相册上传参考图，自动提取 Pose / Lineart / Depth 并在生图前预览。</div>
+            <div id="cn-units-list" style="display:flex;flex-direction:column;gap:10px;"></div>
+          </div>
+        </div>
+
+        <!-- 5. Resolution & Aspect Ratio -->
+        <div class="card">
+          <div class="card-head">
+            <span class="card-title">画幅与分辨率</span>
+            <span id="mp-badge" class="pill mono">896 × 1152 · 1.03 MP</span>
+          </div>
+          <div id="ratio-presets" class="grid-5"></div>
+          <div class="row" style="align-items:flex-end;">
+            <div style="flex:1;">
+              <div class="row-between text-xs"><span class="muted">宽度 W</span><span id="width-val" class="mono">896</span></div>
+              <input id="width-slider" type="range" min="512" max="1536" step="16" value="896" />
+            </div>
+            <button id="btn-swap-wh" type="button" class="btn btn-secondary btn-icon" title="横竖互换">⇄</button>
+            <div style="flex:1;">
+              <div class="row-between text-xs"><span class="muted">高度 H</span><span id="height-val" class="mono">1152</span></div>
+              <input id="height-slider" type="range" min="512" max="1536" step="16" value="1152" />
+            </div>
+          </div>
+        </div>
+
+        <!-- 6. Hires. fix -->
+        <div class="card">
+          <div class="card-head">
+            <label class="row" style="cursor:pointer;">
+              <input id="hires-toggle" type="checkbox" style="width:16px;height:16px;" />
+              <span class="card-title" style="color:var(--fg);">高清修复 / 重绘 (Hires. fix)</span>
+            </label>
+            <span id="hires-target-badge" class="pill mono">未开启</span>
+          </div>
+          <div id="hires-body" class="hidden" style="display:flex;flex-direction:column;gap:10px;border-top:1px solid var(--border-soft);padding-top:10px;">
+            <div class="grid-2">
+              <div>
+                <div class="text-xs muted" style="margin-bottom:4px;">放大倍率</div>
+                <div class="grid-3">
+                  <button type="button" data-hscale="1.25" class="btn btn-sm btn-ghost hscale-btn mono">1.25×</button>
+                  <button type="button" data-hscale="1.5" class="btn btn-sm btn-ghost hscale-btn mono">1.5×</button>
+                  <button type="button" data-hscale="2" class="btn btn-sm btn-ghost hscale-btn mono">2.0×</button>
+                </div>
+              </div>
+              <div>
+                <div class="text-xs muted" style="margin-bottom:4px;">放大方式</div>
+                <select id="hires-upscaler"></select>
+              </div>
+            </div>
+            <div class="grid-2">
+              <div>
+                <div class="row-between text-xs"><span class="muted">重绘幅度</span><span id="hires-denoise-val" class="mono">0.38</span></div>
+                <input id="hires-denoise-slider" type="range" min="0.15" max="0.75" step="0.01" value="0.38" />
+              </div>
+              <div>
+                <div class="row-between text-xs"><span class="muted">二次步数</span><span id="hires-steps-val" class="mono">12</span></div>
+                <input id="hires-steps-slider" type="range" min="4" max="30" step="1" value="12" />
+              </div>
+            </div>
+            <div class="row-between text-xs">
+              <label class="row" style="cursor:pointer;">
+                <input id="hires-tiled-vae" type="checkbox" checked style="width:15px;height:15px;" />
+                <span>自动 Tiled VAE 解码 (防爆显存)</span>
+              </label>
+              <span id="hires-vram-warn" class="mono muted"></span>
+            </div>
+          </div>
+        </div>
+
+        <!-- 7. Sampling & Seed -->
+        <div class="card">
+          <div class="card-head">
+            <span class="card-title">采样参数与种子</span>
+            <span id="slg-pill" class="pill">Cosmos-Predict2 DiT</span>
+          </div>
+          <div class="grid-2">
+            <div>
+              <div class="row-between text-xs">
+                <span class="muted">步数 (Steps)</span>
+                <div class="row" style="gap:4px;">
+                  <button type="button" data-step-delta="-1" class="btn btn-sm btn-secondary step-nudge">−</button>
+                  <span id="steps-val" class="mono" style="min-width:24px;text-align:center;">26</span>
+                  <button type="button" data-step-delta="1" class="btn btn-sm btn-secondary step-nudge">+</button>
+                </div>
+              </div>
+              <input id="steps-slider" type="range" min="4" max="50" step="1" value="26" />
+            </div>
+            <div>
+              <div class="row-between text-xs">
+                <span class="muted">引导 (CFG)</span>
+                <div class="row" style="gap:4px;">
+                  <button type="button" data-cfg-delta="-0.5" class="btn btn-sm btn-secondary cfg-nudge">−</button>
+                  <span id="cfg-val" class="mono" style="min-width:28px;text-align:center;">4.0</span>
+                  <button type="button" data-cfg-delta="0.5" class="btn btn-sm btn-secondary cfg-nudge">+</button>
+                </div>
+              </div>
+              <input id="cfg-slider" type="range" min="1.0" max="10.0" step="0.1" value="4.0" />
+            </div>
+          </div>
+          <div class="grid-2">
+            <div>
+              <div class="text-xs muted" style="margin-bottom:4px;">采样器</div>
+              <select id="sampler-select"></select>
+            </div>
+            <div>
+              <div class="text-xs muted" style="margin-bottom:4px;">调度器</div>
+              <select id="scheduler-select"></select>
+            </div>
+          </div>
+          <div>
+            <div class="row-between text-xs" style="margin-bottom:4px;">
+              <span class="muted">随机种子 (-1 随机)</span>
+              <span id="last-seed-hint" class="mono muted">上次: -</span>
+            </div>
+            <div class="row">
+              <input id="seed-input" type="number" value="-1" class="mono" style="flex:1;" />
+              <button id="btn-seed-random" type="button" class="btn btn-secondary">随机</button>
+              <button id="btn-seed-reuse" type="button" class="btn btn-secondary">复用</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 8. LoRA Stack -->
+        <div class="card">
+          <div class="card-head">
+            <div class="row">
+              <span class="card-title">LoRA 挂载栈</span>
+              <span id="lora-count-badge" class="pill mono">0 已启用</span>
+            </div>
+            <button id="btn-open-lora-drawer" type="button" class="btn btn-sm btn-primary">+ 添加 LoRA</button>
+          </div>
+          <div id="lora-stack-list" style="display:flex;flex-direction:column;gap:8px;"></div>
+        </div>
+      </section>
+
+      <!-- RIGHT: Output Stage -->
+      <section class="pane-stage">
+        <div class="card">
+          <div class="row" style="flex-wrap:wrap;">
+            <button id="btn-generate" type="button" class="btn btn-primary" style="flex:1;min-height:46px;font-size:15px;">
+              生成 1 张图像
+            </button>
+            <button id="btn-interrupt" type="button" class="btn btn-danger hidden" style="min-height:46px;">中止</button>
+          </div>
+          <div id="progress-box" class="hidden" style="display:flex;flex-direction:column;gap:6px;">
+            <div class="row-between text-xs">
+              <span id="progress-phase" style="font-weight:600;">准备提交...</span>
+              <span id="progress-step-text" class="mono">0%</span>
+            </div>
+            <div class="progress-track"><div id="progress-bar" class="progress-fill"></div></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="row-between text-xs">
+            <div class="row">
+              <span id="stage-mode-badge" class="pill">成图预览</span>
+              <span id="stage-dim-badge" class="mono muted">-</span>
+            </div>
+            <span id="stage-time-badge" class="mono muted"></span>
+          </div>
+
+          <div class="stage-canvas">
+            <div id="live-badge" class="live-badge hidden">
+              <span class="status-dot warn"></span>
+              <span id="live-badge-text" class="mono">LIVE 实时预览</span>
+            </div>
+            <img id="stage-img" class="hidden" alt="Preview" />
+            <div id="stage-placeholder" class="muted text-sm" style="text-align:center;padding:24px;">
+              配置好提示词与参数后，点击上方「生成 1 张图像」即可开始抽卡
+            </div>
+          </div>
+
+          <div class="row-between" style="flex-wrap:wrap;gap:6px;">
+            <div class="row-wrap">
+              <button id="btn-reuse-all" type="button" class="btn btn-sm btn-secondary">回填表单</button>
+              <button id="btn-lock-preview-seed" type="button" class="btn btn-sm btn-secondary">锁定种子</button>
+              <button id="btn-send-hires" type="button" class="btn btn-sm btn-secondary">同种子高清重绘</button>
+              <button id="btn-open-repaint" type="button" class="btn btn-sm btn-secondary">单人局部重绘</button>
+            </div>
+            <a id="btn-download-img" href="#" download class="btn btn-sm btn-ghost hidden" style="text-decoration:none;">保存原图</a>
+          </div>
+
+          <div id="meta-panel" class="sub-box text-xs hidden">
+            <div id="meta-badges" class="row-wrap mono"></div>
+            <div id="meta-prompt" class="muted" style="word-break:break-word;"></div>
+            <div id="meta-loras" class="mono muted" style="word-break:break-word;"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="row-between">
+            <span class="card-title">近期抽卡记录</span>
+            <span id="history-count-label" class="text-xs mono muted">0 张</span>
+          </div>
+          <div id="history-strip" class="h-scroll"></div>
+        </div>
+      </section>
+    </div>
+
+    <!-- Mobile Sticky Bottom Bar -->
+    <div class="mobile-sticky">
+      <button id="btn-generate-sticky" type="button" class="btn btn-primary" style="flex:1;min-height:44px;font-size:14px;">生成 1 张图像</button>
+      <button id="btn-shop-sticky" type="button" class="btn btn-secondary">逛商店</button>
+      <button id="btn-lora-sticky" type="button" class="btn btn-secondary">LoRA (<span id="sticky-lora-count">0</span>)</button>
+    </div>
+  </div>
+
+  <!-- ========================================================= -->
+  <!-- VIEW 2A: ANIMA TAG STOREFRONT (11 Categories + 188k Tags) -->
+  <!-- ========================================================= -->
+  <div id="view-anima-shop" class="shop-shell hidden">
+    <div class="shop-toolbar">
+      <div class="row" style="flex-wrap:wrap;">
+        <input id="tag-search-input" type="search" placeholder="全库中英检索（本机 11 类中文词表 + 188,402 条 Danbooru 2025）..." style="flex:1;min-width:220px;" />
+        <label class="row btn btn-ghost" style="cursor:pointer;">
+          <input id="tag-space-toggle" type="checkbox" checked style="width:16px;height:16px;" />
+          <span>下划线转空格</span>
+        </label>
+      </div>
+      <div class="row-wrap text-xs">
+        <span class="muted" style="font-weight:600;">写入栏位：</span>
+        <div id="tag-routing-pills" class="row-wrap"></div>
+      </div>
+    </div>
+
+    <div class="shop-body">
+      <aside id="tag-shop-sidebar" class="shop-sidebar"></aside>
+      <main class="shop-main">
+        <div class="row-between" style="flex-wrap:wrap;">
+          <div>
+            <div id="tag-aisle-title" style="font-weight:700;font-size:16px;">人物</div>
+            <div id="tag-aisle-sub" class="text-xs muted">点击标签加入/移除提示词，点星标收藏</div>
+          </div>
+          <span id="tag-aisle-route-badge" class="pill">智能归栏</span>
+        </div>
+        <div id="tag-subcat-pills" class="h-scroll"></div>
+        <div id="tag-shelves" style="display:flex;flex-direction:column;gap:14px;"></div>
+      </main>
+    </div>
+
+    <div class="shop-cart">
+      <div class="row-between">
+        <span id="tag-cart-summary" class="text-xs mono muted">已选标签篮</span>
+        <button id="btn-tag-back" type="button" class="btn btn-primary">逛完了，回工作台抽卡 →</button>
+      </div>
+      <div id="tag-cart-chips" class="h-scroll"></div>
+    </div>
+  </div>
+
+  <!-- ========================================================= -->
+  <!-- VIEW 2B: MOSS CHARACTER STOREFRONT (34,249 Entries)       -->
+  <!-- ========================================================= -->
+  <div id="view-moss-shop" class="shop-shell hidden">
+    <div class="shop-toolbar">
+      <div class="row" style="flex-wrap:wrap;">
+        <input id="moss-char-search" type="search" placeholder="搜索 MOSS 角色名、作品名或外观特征（如：hatsune miku、genshin、silver hair）..." style="flex:1;min-width:220px;" />
+        <select id="moss-char-gender" style="width:auto;min-width:110px;">
+          <option value="all">全部性别</option>
+        </select>
+        <select id="moss-char-hair" style="width:auto;min-width:120px;">
+          <option value="all">全部发色</option>
+        </select>
+      </div>
+      <div class="row-between" style="flex-wrap:wrap;gap:8px;">
+        <div class="row-wrap text-xs">
+          <span class="muted" style="font-weight:600;">点击角色写入：</span>
+          <div id="moss-target-pills" class="row-wrap"></div>
+        </div>
+        <span id="moss-catalog-total-badge" class="pill mono">本地 34,249 条</span>
+      </div>
+    </div>
+
+    <div class="shop-body">
+      <aside id="moss-shop-sidebar" class="shop-sidebar"></aside>
+      <main class="shop-main">
+        <div class="row-between" style="flex-wrap:wrap;">
+          <div>
+            <div id="moss-aisle-title" style="font-weight:700;font-size:16px;">全部热门角色</div>
+            <div id="moss-aisle-sub" class="text-xs muted">来源：hide1/MOSS-Image-Character-Catalog（按认知热度排序，点加入自动填入 MOSS 自然句）</div>
+          </div>
+          <div class="row">
+            <button id="moss-page-prev" type="button" class="btn btn-sm btn-secondary">上一页</button>
+            <span id="moss-page-info" class="text-xs mono muted">1 / 1</span>
+            <button id="moss-page-next" type="button" class="btn btn-sm btn-secondary">下一页</button>
+          </div>
+        </div>
+        <div id="moss-char-grid" class="char-grid"></div>
+      </main>
+    </div>
+
+    <div class="shop-cart">
+      <div class="row-between">
+        <span id="moss-cart-summary" class="text-xs muted">支持连续添加多个 MOSS 已知角色到多人构图站位中</span>
+        <button id="btn-moss-shop-back" type="button" class="btn btn-primary">选好了，回工作台抽卡 →</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: Local LoRA Picker -->
+  <div id="lora-modal" class="modal-backdrop hidden">
+    <div class="modal-box">
+      <div class="modal-head">
+        <div>
+          <div style="font-weight:700;">本地 LoRA 仓库</div>
+          <div class="text-xs muted">自动读取 ComfyUI/models/loras 与同名预览图</div>
+        </div>
+        <button id="btn-close-lora-modal" type="button" class="btn btn-secondary btn-icon">✕</button>
+      </div>
+      <div class="modal-body">
+        <input id="lora-search" type="search" placeholder="搜索文件名、标题或触发词..." />
+        <div id="lora-filter-tabs" class="row-wrap"></div>
+        <div id="lora-catalog-grid" class="lora-grid"></div>
+      </div>
+      <div class="modal-foot">
+        <span class="text-xs muted">点击触发词可直接加入角色栏</span>
+        <button id="btn-done-lora-modal" type="button" class="btn btn-primary">完成</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: Presets Library -->
+  <div id="presets-modal" class="modal-backdrop hidden">
+    <div class="modal-box" style="max-width:580px;">
+      <div class="modal-head">
+        <div>
+          <div style="font-weight:700;">我的预设库（跨设备同步）</div>
+          <div class="text-xs muted">保存在电脑端 data/presets.json，iPad 与桌面实时同步</div>
+        </div>
+        <button id="btn-close-presets-modal" type="button" class="btn btn-secondary btn-icon">✕</button>
+      </div>
+      <div id="presets-list-body" class="modal-body"></div>
+      <div class="modal-foot">
+        <span class="text-xs muted">角色卡套用不会覆盖当前画风与场景</span>
+        <button id="btn-new-preset-from-modal" type="button" class="btn btn-primary">+ 保存当前配置</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: Save Preset -->
+  <div id="save-preset-modal" class="modal-backdrop hidden">
+    <div class="modal-box" style="max-width:460px;">
+      <div class="modal-head">
+        <span style="font-weight:700;">保存为我的预设</span>
+        <button id="btn-close-save-modal" type="button" class="btn btn-secondary btn-icon">✕</button>
+      </div>
+      <div class="modal-body">
+        <div>
+          <div class="text-xs muted" style="margin-bottom:4px;">预设名称</div>
+          <input id="new-preset-name" type="text" placeholder="例如：日常校服角色卡 / MOSS 16:9 左侧壁纸" />
+        </div>
+        <div class="grid-3">
+          <button type="button" data-ptype="full" class="btn btn-ghost ptype-btn">完整套组</button>
+          <button type="button" data-ptype="character" class="btn btn-ghost ptype-btn">角色卡</button>
+          <button type="button" data-ptype="style" class="btn btn-ghost ptype-btn">画风+LoRA</button>
+        </div>
+        <div id="save-preset-summary" class="sub-box text-xs muted"></div>
+      </div>
+      <div class="modal-foot">
+        <button id="btn-cancel-save-preset" type="button" class="btn btn-secondary">取消</button>
+        <button id="btn-confirm-save-preset" type="button" class="btn btn-primary">确认保存</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: Single-Character Localized Repaint (Anima LLLite Inpaint v2 / MOSS Mask Repaint) -->
+  <div id="repaint-modal" class="modal-backdrop hidden">
+    <div class="modal-box" style="max-width:560px;">
+      <div class="modal-head">
+        <div>
+          <div style="font-weight:700;">单人局部重绘 / 替换角色 LoRA</div>
+          <div id="repaint-engine-note" class="text-xs muted">Anima 使用 LLLite Inpainting v2（非选区 100% 锁定不变）</div>
+        </div>
+        <button id="btn-close-repaint-modal" type="button" class="btn btn-secondary btn-icon">✕</button>
+      </div>
+      <div class="modal-body">
+        <div>
+          <div class="text-xs muted" style="margin-bottom:5px;">选择要重绘的人物区域</div>
+          <div id="repaint-region-btns" class="grid-3">
+            <button type="button" data-rbox="left" class="btn btn-ghost rbox-btn">左侧角色</button>
+            <button type="button" data-rbox="right" class="btn btn-ghost rbox-btn">右侧角色</button>
+            <button type="button" data-rbox="center" class="btn btn-ghost rbox-btn">居中区域</button>
+          </div>
+        </div>
+        <div>
+          <div class="text-xs muted" style="margin-bottom:4px;">该角色的局部重绘提示词</div>
+          <textarea id="repaint-prompt" rows="3" placeholder="输入目标角色的外观、动作与场景提示词..."></textarea>
+        </div>
+        <div>
+          <div class="text-xs muted" style="margin-bottom:4px;">可选：本次重绘单独叠加一个角色 LoRA</div>
+          <div class="row">
+            <select id="repaint-extra-lora" style="flex:1;"></select>
+            <input id="repaint-extra-lora-w" type="number" step="0.05" value="0.80" style="width:84px;" class="mono" />
+          </div>
+        </div>
+        <div id="repaint-denoise-row">
+          <div class="row-between text-xs">
+            <span class="muted">重绘幅度（MOSS 微调 0.55–0.65，大换装/换人 0.80–0.90）</span>
+            <span id="repaint-denoise-val" class="mono">0.65</span>
+          </div>
+          <input id="repaint-denoise-slider" type="range" min="0.30" max="0.95" step="0.05" value="0.65" />
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button id="btn-cancel-repaint" type="button" class="btn btn-secondary">取消</button>
+        <button id="btn-run-repaint" type="button" class="btn btn-primary">开始局部重绘</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Hidden file input for ControlNet reference image upload -->
+  <input id="cn-file-input" type="file" accept="image/*" class="hidden" />
+
+  <!-- Toast -->
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

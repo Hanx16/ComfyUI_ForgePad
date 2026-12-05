@@ -1,0 +1,746 @@
+"""ForgePad — Local aiohttp web frontend & WebSocket proxy for ComfyUI."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import socket
+import struct
+import time
+import urllib.parse
+from pathlib import Path
+from typing import Any
+
+import aiohttp
+from aiohttp import web
+
+from moss_catalog import MossCharacterCatalog
+from tag_index import TagIndex
+from workflow_builder import (
+    build_character_repaint_graph,
+    build_generation_graph,
+    build_preprocess_graph,
+)
+
+BASE_DIR = Path(__file__).resolve().parent
+STATIC_DIR = BASE_DIR / "static"
+DATA_DIR = BASE_DIR / "data"
+DATA_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def load_config() -> dict[str, Any]:
+    cfg: dict[str, Any] = {
+        "comfy_url": "http://127.0.0.1:8188",
+        "comfy_root": "",
+        "port": 7865,
+        "host": "0.0.0.0",
+        "moss_styles_json": "",
+        "tag_zh_yaml": "",
+        "tag_danbooru_csv": "",
+        "hf_mirror": "https://huggingface.co",
+    }
+    cfg_path = BASE_DIR / "config.json"
+    if cfg_path.is_file():
+        try:
+            user_cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+            if isinstance(user_cfg, dict):
+                cfg.update({k: v for k, v in user_cfg.items() if v not in (None, "")})
+        except Exception:
+            pass
+
+    # Environment variable overrides
+    if os.environ.get("COMFY_URL"):
+        cfg["comfy_url"] = os.environ["COMFY_URL"]
+    if os.environ.get("COMFY_ROOT"):
+        cfg["comfy_root"] = os.environ["COMFY_ROOT"]
+    if os.environ.get("FORGEPAD_PORT"):
+        cfg["port"] = int(os.environ["FORGEPAD_PORT"])
+    if os.environ.get("FORGEPAD_HOST"):
+        cfg["host"] = os.environ["FORGEPAD_HOST"]
+    if os.environ.get("HF_MIRROR"):
+        cfg["hf_mirror"] = os.environ["HF_MIRROR"]
+    return cfg
+
+
+CFG = load_config()
+COMFY_HTTP = str(CFG["comfy_url"]).rstrip("/")
+COMFY_WS = COMFY_HTTP.replace("http://", "ws://").replace("https://", "wss://") + "/ws"
+COMFY_ROOT = Path(CFG["comfy_root"]) if CFG.get("comfy_root") else None
+MOSS_STYLES_JSON = Path(CFG["moss_styles_json"]) if CFG.get("moss_styles_json") else None
+
+PRESETS_FILE = DATA_DIR / "presets.json"
+FAVORITES_FILE = DATA_DIR / "favorites.json"
+MOSS_FAVORITES_FILE = DATA_DIR / "moss_favorites.json"
+HISTORY_FILE = DATA_DIR / "history.json"
+MOSS_THUMB_CACHE = DATA_DIR / "moss_thumbs"
+MOSS_THUMB_CACHE.mkdir(parents=True, exist_ok=True)
+HF_SPACE_BASE = str(CFG.get("hf_mirror", "https://huggingface.co")).rstrip("/") + "/spaces/hide1/MOSS-Image-Character-Catalog/resolve/main"
+
+PENDING_META: dict[str, dict[str, Any]] = {}
+TAG_INDEX = TagIndex(
+    zh_yaml_path=str(CFG.get("tag_zh_yaml") or (DATA_DIR / "zh_CN.yaml")),
+    danbooru_csv_path=str(CFG.get("tag_danbooru_csv") or (DATA_DIR / "danbooru_2025.csv")),
+)
+MOSS_CATALOG = MossCharacterCatalog()
+
+
+def load_json_file(path: Path, default: Any) -> Any:
+    if not path.is_file():
+        return default
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return default
+
+
+def save_json_file(path: Path, data: Any) -> None:
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(path)
+
+
+def classify_lora(filename: str) -> tuple[str, str, float, float, float]:
+    low = filename.lower()
+    if "krea2" in low:
+        return "krea", "style", 0.7, 0.0, 1.5
+    if "amateurslider" in low:
+        return "moss", "slider", -1.0, -1.5, 1.5
+    if "pure_text_slider" in low:
+        return "moss", "slider", 0.5, 0.0, 1.0
+    if "darknessmoss" in low:
+        return "moss", "slider", 0.3, -0.5, 1.8
+    if any(k in low for k in ("moss", "chen bin", "anireal", "sei_moss", "sky02", "lzzy")):
+        return "moss", "style", 0.75, 0.0, 1.5
+    if "anima" in low or "meion" in low:
+        if any(k in low for k in ("improvement", "rl-v", "detail")):
+            return "anima", "slider", 0.60, 0.0, 1.2
+        return "anima", "style", 0.70, 0.0, 1.2
+    return "other", "style", 0.75, -1.5, 1.5
+
+
+def build_lora_item(rel: str, loras_root: Path | None = None) -> dict[str, Any]:
+    stem = Path(rel).stem
+    family, category, def_w, min_w, max_w = classify_lora(rel)
+    has_preview = False
+    triggers: list[str] = []
+    note = ""
+
+    if loras_root and loras_root.is_dir():
+        p = loras_root / rel
+        preview_file = p.with_suffix(".preview.png")
+        meta_file = p.with_suffix(".json")
+        has_preview = preview_file.is_file()
+        if meta_file.is_file():
+            try:
+                mj = json.loads(meta_file.read_text(encoding="utf-8", errors="ignore"))
+                tw = mj.get("trainedWords") or mj.get("activation text") or []
+                if isinstance(tw, str):
+                    triggers = [x.strip() for x in tw.split(",") if x.strip()][:6]
+                elif isinstance(tw, list):
+                    triggers = [str(x).strip() for x in tw if str(x).strip()][:6]
+                note = str(mj.get("description") or mj.get("notes") or "").strip()[:140]
+            except Exception:
+                pass
+
+    low = rel.lower()
+    if "amateurslider" in low:
+        note = "负值增强（推荐 -1.0）：去灰雾、画面更通透"
+    elif "pure_text_slider" in low:
+        note = "构图与线稿稳定滑块（推荐 0.50）"
+    elif "chen bin" in low:
+        note = "MOSS 通用画风底（线稿细、脸型稳）"
+    elif "sei_moss" in low:
+        note = "厚涂油画笔触强度（漫画建议 0~0.2，厚涂 0.9）"
+    elif "sky02" in low:
+        note = "提亮高光与柔和氛围（可搭 Darkness 微调）"
+    elif "darknessmoss" in low:
+        note = "压暗明暗滑块（0.3 起压暗，夜景 0.8~1.5）"
+    elif "anireal" in low:
+        note = "写实质感融合（专配 MOSS 写实场景）"
+
+    return {
+        "file": rel,
+        "title": stem,
+        "family": family,
+        "category": category,
+        "defaultWeight": def_w,
+        "min": min_w,
+        "max": max_w,
+        "hasPreview": has_preview,
+        "previewUrl": f"/api/lora-preview?file={urllib.parse.quote(rel)}" if has_preview else "",
+        "triggers": triggers,
+        "note": note,
+    }
+
+
+def scan_local_files(subdir: str, exts: tuple[str, ...]) -> list[str]:
+    if not COMFY_ROOT:
+        return []
+    d = COMFY_ROOT / "models" / subdir
+    if not d.is_dir():
+        return []
+    out: list[str] = []
+    for ext in exts:
+        for p in sorted(d.rglob(ext)):
+            out.append(p.relative_to(d).as_posix())
+    return sorted(set(out))
+
+
+def load_moss_styles() -> dict[str, Any]:
+    if MOSS_STYLES_JSON and MOSS_STYLES_JSON.is_file():
+        try:
+            return json.loads(MOSS_STYLES_JSON.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+    # Generic fallback MOSS style presets when moss_styles.json is not configured
+    return {
+        "presets": {
+            "anime": {"suffix": "cel shading anime key visual, clean lineart, upper body, 85mm lens", "negative": "", "steps": 22, "cfg": 2.5, "sampler_name": "er_sde", "scheduler": "simple", "loras": []},
+            "impasto": {"suffix": "expressive oil painting impasto brushstrokes, rich warm lighting", "negative": "", "steps": 22, "cfg": 2.5, "sampler_name": "er_sde", "scheduler": "simple", "loras": []},
+            "novel": {"suffix": "delicate watercolor light novel illustration, soft luminous highlights", "negative": "text, title, logo, letters, caption", "steps": 22, "cfg": 2.5, "sampler_name": "er_sde", "scheduler": "simple", "loras": []},
+            "real": {"suffix": "photorealistic background with anime character, shallow depth of field", "negative": "", "steps": 22, "cfg": 2.5, "sampler_name": "er_sde", "scheduler": "simple", "loras": []},
+            "manga_bw": {"suffix": "monochrome black and white Japanese manga page, pure black ink lineart on white paper, no color at all", "negative": "color, colored eyes, blush, pink, saturated colors, speech bubble", "steps": 22, "cfg": 2.5, "sampler_name": "er_sde", "scheduler": "simple", "loras": []},
+            "manga_color": {"suffix": "soft pastel colors, light everyday Japanese manga illustration, clean ink lineart", "negative": "speech bubble, dialogue bubble, text", "steps": 22, "cfg": 2.5, "sampler_name": "er_sde", "scheduler": "simple", "loras": []},
+        },
+        "scene_library": {
+            "classroom": "in a sunlit Japanese high school classroom by the window, warm afternoon sunbeams",
+            "rooftop_golden": "on a school rooftop overlooking the city at golden hour, warm low sun, long shadows",
+            "cafe": "sitting inside a cozy corner cafe, soft warm window light, wooden table",
+            "flower_field": "in a vast sunlit flower field under clear blue sky, petals drifting in the breeze",
+            "subway_platform": "on a quiet subway platform at night, photorealistic background, cold fluorescent light",
+        },
+    }
+
+
+def get_lan_ips() -> list[str]:
+    ips: list[str] = []
+    try:
+        hostname = socket.gethostname()
+        for info in socket.getaddrinfo(hostname, None, socket.AF_INET):
+            ip = info[4][0]
+            if not ip.startswith(("127.", "169.254.", "198.18.")) and ip not in ips:
+                ips.append(ip)
+    except Exception:
+        pass
+    return ips
+
+
+async def fetch_comfy_json(session: aiohttp.ClientSession, path: str, timeout: float = 5.0) -> Any:
+    async with session.get(f"{COMFY_HTTP}{path}", timeout=aiohttp.ClientTimeout(total=timeout)) as resp:
+        resp.raise_for_status()
+        return await resp.json()
+
+
+async def discover_from_comfy_api(session: aiohttp.ClientSession, node_name: str, field_name: str) -> list[str]:
+    try:
+        data = await fetch_comfy_json(session, f"/object_info/{node_name}", timeout=4.0)
+        vals = data.get(node_name, {}).get("input", {}).get("required", {}).get(field_name, [[]])[0]
+        return [str(v).replace("\\", "/") for v in vals] if isinstance(vals, list) else []
+    except Exception:
+        return []
+
+
+# -------------------- Route Handlers --------------------
+
+
+async def handle_index(request: web.Request) -> web.StreamResponse:
+    return web.FileResponse(STATIC_DIR / "index.html")
+
+
+async def handle_bootstrap(request: web.Request) -> web.Response:
+    session: aiohttp.ClientSession = request.app["http"]
+    comfy_online = False
+    system_stats: dict[str, Any] = {}
+    samplers = ["er_sde", "euler", "euler_ancestral", "dpmpp_2m", "dpmpp_2m_sde", "res_multistep", "uni_pc"]
+    schedulers = ["simple", "normal", "sgm_uniform", "karras", "beta", "ddim_uniform"]
+
+    anima_models = [m for m in scan_local_files("diffusion_models", ("*.safetensors",)) if "anima" in m.lower()]
+    upscalers = scan_local_files("upscale_models", ("*.pth", "*.safetensors", "*.onnx"))
+    model_patches = scan_local_files("model_patches", ("*.safetensors",))
+    lora_files = scan_local_files("loras", ("*.safetensors",))
+
+    try:
+        system_stats = await fetch_comfy_json(session, "/system_stats", timeout=3.0)
+        comfy_online = True
+        ks_info = await fetch_comfy_json(session, "/object_info/KSampler", timeout=3.0)
+        req_in = ks_info.get("KSampler", {}).get("input", {}).get("required", {})
+        if "sampler_name" in req_in:
+            samplers = req_in["sampler_name"][0]
+        if "scheduler" in req_in:
+            schedulers = req_in["scheduler"][0]
+
+        # Zero-config fallback: discover models & LoRAs directly from ComfyUI HTTP API when comfy_root is not set
+        if not anima_models:
+            all_unets = await discover_from_comfy_api(session, "UNETLoader", "unet_name")
+            anima_models = [m for m in all_unets if "anima" in m.lower()] or all_unets[:10]
+        if not lora_files:
+            lora_files = await discover_from_comfy_api(session, "LoraLoaderModelOnly", "lora_name")
+        if not upscalers:
+            upscalers = await discover_from_comfy_api(session, "UpscaleModelLoader", "model_name")
+        if not model_patches:
+            model_patches = await discover_from_comfy_api(session, "ModelPatchLoader", "name")
+    except Exception:
+        pass
+
+    loras_root = (COMFY_ROOT / "models" / "loras") if COMFY_ROOT else None
+    loras = [build_lora_item(f, loras_root) for f in lora_files]
+
+    moss_lib = load_moss_styles()
+    presets = load_json_file(PRESETS_FILE, [])
+    favorites = load_json_file(FAVORITES_FILE, ["white_thighhighs", "beret", "golden_hour", "backlighting"])
+    moss_favorites = load_json_file(MOSS_FAVORITES_FILE, [])
+    history = load_json_file(HISTORY_FILE, [])
+
+    return web.json_response(
+        {
+            "comfyOnline": comfy_online,
+            "comfyUrl": COMFY_HTTP,
+            "previewWarning": False,
+            "systemStats": system_stats,
+            "lanIps": get_lan_ips(),
+            "animaModels": anima_models,
+            "upscalers": upscalers,
+            "modelPatches": model_patches,
+            "loras": loras,
+            "mossLibrary": moss_lib,
+            "samplers": samplers,
+            "schedulers": schedulers,
+            "presets": presets,
+            "favorites": favorites,
+            "mossFavorites": moss_favorites,
+            "history": history[:40],
+            "tagStats": {
+                "categoriesCount": len(TAG_INDEX.categories),
+                "danbooruCount": TAG_INDEX.total_danbooru,
+            },
+            "mossCatalogStats": {
+                "loaded": MOSS_CATALOG.loaded,
+                "totalCharacters": MOSS_CATALOG.total_characters,
+                "totalStyles": MOSS_CATALOG.total_styles,
+            },
+        }
+    )
+
+
+async def handle_lora_preview(request: web.Request) -> web.StreamResponse:
+    if not COMFY_ROOT:
+        raise web.HTTPNotFound()
+    rel = request.query.get("file", "")
+    if not rel or ".." in rel:
+        raise web.HTTPBadRequest()
+    loras_root = (COMFY_ROOT / "models" / "loras").resolve()
+    target = (loras_root / rel).with_suffix(".preview.png").resolve()
+    if not str(target).startswith(str(loras_root)) or not target.is_file():
+        raise web.HTTPNotFound()
+    return web.FileResponse(target)
+
+
+async def handle_tags_categories(request: web.Request) -> web.Response:
+    TAG_INDEX.load()
+    return web.json_response(
+        {
+            "categories": TAG_INDEX.categories,
+            "totalDanbooru": TAG_INDEX.total_danbooru,
+        }
+    )
+
+
+async def handle_tags_search(request: web.Request) -> web.Response:
+    q = request.query.get("q", "")
+    limit = min(150, max(10, int(request.query.get("limit", "80"))))
+    hits = TAG_INDEX.search(q, limit=limit)
+    return web.json_response({"query": q, "results": hits})
+
+
+async def handle_save_favorites(request: web.Request) -> web.Response:
+    body = await request.json()
+    favs = [str(x).strip() for x in (body.get("favorites") or []) if str(x).strip()]
+    save_json_file(FAVORITES_FILE, favs)
+    return web.json_response({"ok": True, "favorites": favs})
+
+
+async def handle_moss_catalog_summary(request: web.Request) -> web.Response:
+    return web.json_response(MOSS_CATALOG.summary())
+
+
+async def handle_moss_catalog_browse(request: web.Request) -> web.Response:
+    q = request.query.get("q", "")
+    cp = request.query.get("copyright", "")
+    kind = request.query.get("kind", "character")
+    gender = request.query.get("gender", "")
+    hair = request.query.get("hair", "")
+    fav_only = request.query.get("favoritesOnly") == "1"
+    page = max(1, int(request.query.get("page", "1")))
+    limit = min(96, max(12, int(request.query.get("limit", "48"))))
+    ids_filter = set(load_json_file(MOSS_FAVORITES_FILE, [])) if fav_only else None
+    res = MOSS_CATALOG.browse(
+        copyright_name=cp,
+        kind=kind,
+        gender=gender,
+        hair=hair,
+        query=q,
+        ids_filter=ids_filter,
+        page=page,
+        limit=limit,
+    )
+    return web.json_response(res)
+
+
+async def handle_moss_catalog_favorites(request: web.Request) -> web.Response:
+    body = await request.json()
+    favs = [str(x).strip() for x in (body.get("favorites") or []) if str(x).strip()]
+    save_json_file(MOSS_FAVORITES_FILE, favs)
+    return web.json_response({"ok": True, "favorites": favs})
+
+
+async def handle_moss_catalog_thumb(request: web.Request) -> web.StreamResponse:
+    rel = request.query.get("path", "").lstrip("/")
+    if not rel or ".." in rel or not rel.startswith(("thumbnails/", "images/")):
+        raise web.HTTPBadRequest()
+    safe_name = rel.replace("/", "_")
+    cached = MOSS_THUMB_CACHE / safe_name
+    if cached.is_file():
+        return web.FileResponse(cached)
+    session: aiohttp.ClientSession = request.app["http"]
+    try:
+        async with session.get(
+            f"{HF_SPACE_BASE}/{rel}",
+            timeout=aiohttp.ClientTimeout(total=12.0),
+            headers={"User-Agent": "Mozilla/5.0"},
+        ) as resp:
+            if resp.status != 200:
+                raise web.HTTPNotFound()
+            data = await resp.read()
+            cached.write_bytes(data)
+            return web.Response(body=data, content_type="image/webp", headers={"Cache-Control": "public, max-age=604800"})
+    except web.HTTPException:
+        raise
+    except Exception:
+        raise web.HTTPNotFound()
+
+
+async def handle_get_presets(request: web.Request) -> web.Response:
+    return web.json_response({"presets": load_json_file(PRESETS_FILE, [])})
+
+
+async def handle_save_preset(request: web.Request) -> web.Response:
+    body = await request.json()
+    presets = load_json_file(PRESETS_FILE, [])
+    pid = str(body.get("id") or f"p_{int(time.time() * 1000)}")
+    entry = {
+        "id": pid,
+        "name": str(body.get("name", "未命名预设")).strip() or "未命名预设",
+        "type": str(body.get("type", "full")),
+        "workflow": str(body.get("workflow", "anima")),
+        "summary": str(body.get("summary", "")),
+        "data": body.get("data") or {},
+        "updatedAt": int(time.time()),
+    }
+    presets = [p for p in presets if p.get("id") != pid]
+    presets.insert(0, entry)
+    save_json_file(PRESETS_FILE, presets)
+    return web.json_response({"ok": True, "preset": entry, "presets": presets})
+
+
+async def handle_delete_preset(request: web.Request) -> web.Response:
+    pid = request.match_info["preset_id"]
+    presets = [p for p in load_json_file(PRESETS_FILE, []) if p.get("id") != pid]
+    save_json_file(PRESETS_FILE, presets)
+    return web.json_response({"ok": True, "presets": presets})
+
+
+async def handle_upload_image(request: web.Request) -> web.Response:
+    reader = await request.multipart()
+    field = await reader.next()
+    if field is None:
+        raise web.HTTPBadRequest(text="Missing multipart file field")
+    filename = field.filename or f"ipad_{int(time.time())}.png"
+    data = await field.read(decode=False)
+
+    form = aiohttp.FormData()
+    form.add_field("image", data, filename=filename, content_type=field.headers.get("Content-Type", "image/png"))
+    form.add_field("overwrite", "true")
+
+    session: aiohttp.ClientSession = request.app["http"]
+    async with session.post(f"{COMFY_HTTP}/upload/image", data=form) as resp:
+        text = await resp.text()
+        if resp.status >= 400:
+            return web.json_response({"error": text}, status=resp.status)
+        return web.json_response(json.loads(text))
+
+
+async def handle_preprocess(request: web.Request) -> web.Response:
+    body = await request.json()
+    image_name = str(body.get("imageName", "")).strip()
+    preprocessor = str(body.get("preprocessor", "dwpose")).strip()
+    if not image_name:
+        return web.json_response({"error": "请先上传参考图"}, status=400)
+    try:
+        graph = build_preprocess_graph(image_name, preprocessor)
+    except ValueError as e:
+        return web.json_response({"error": str(e)}, status=400)
+
+    session: aiohttp.ClientSession = request.app["http"]
+    async with session.post(
+        f"{COMFY_HTTP}/prompt",
+        json={"prompt": graph, "client_id": "forgepad-prep"},
+    ) as resp:
+        if resp.status >= 400:
+            return web.json_response({"error": await resp.text()}, status=resp.status)
+        res = await resp.json()
+    pid = res["prompt_id"]
+
+    t0 = time.time()
+    while time.time() - t0 < 90:
+        await asyncio.sleep(0.8)
+        hist = await fetch_comfy_json(session, f"/history/{pid}", timeout=10.0)
+        if pid in hist:
+            st = hist[pid].get("status", {})
+            if st.get("status_str") == "error":
+                return web.json_response({"error": "预处理器执行失败", "detail": st}, status=500)
+            for out_val in hist[pid].get("outputs", {}).values():
+                for im in out_val.get("images", []):
+                    qs = urllib.parse.urlencode(
+                        {"filename": im["filename"], "subfolder": im.get("subfolder", ""), "type": im.get("type", "temp")}
+                    )
+                    return web.json_response({"ok": True, "previewUrl": f"/api/image?{qs}"})
+    return web.json_response({"error": "预处理超时"}, status=504)
+
+
+async def handle_generate(request: web.Request) -> web.Response:
+    body = await request.json()
+    client_id = str(body.get("clientId") or "forgepad-web")
+    built = build_generation_graph(body)
+    graph = built["graph"]
+    meta = built["meta"]
+
+    session: aiohttp.ClientSession = request.app["http"]
+    async with session.post(
+        f"{COMFY_HTTP}/prompt",
+        json={
+            "prompt": graph,
+            "client_id": client_id,
+            "extra_data": {"preview_method": "latent2rgb"},
+        },
+    ) as resp:
+        text = await resp.text()
+        if resp.status >= 400:
+            return web.json_response({"error": "ComfyUI 拒绝了工作流", "detail": text[:800]}, status=resp.status)
+        res = json.loads(text)
+
+    pid = res["prompt_id"]
+    meta["promptId"] = pid
+    meta["startedAt"] = time.time()
+    PENDING_META[pid] = meta
+    return web.json_response({"ok": True, "promptId": pid, "meta": meta})
+
+
+async def handle_repaint_character(request: web.Request) -> web.Response:
+    body = await request.json()
+    client_id = str(body.get("clientId") or "forgepad-web")
+    src_filename = str(body.get("sourceFilename", "")).strip()
+    src_subfolder = str(body.get("sourceSubfolder", "")).strip()
+    if not src_filename:
+        return web.json_response({"error": "缺少源图文件名"}, status=400)
+
+    # Fetch source output image via ComfyUI /view and upload to /upload/image over HTTP
+    # so localized repaint works cleanly even without local filesystem access to ComfyUI.
+    session: aiohttp.ClientSession = request.app["http"]
+    qs = urllib.parse.urlencode({"filename": src_filename, "subfolder": src_subfolder, "type": "output"})
+    async with session.get(f"{COMFY_HTTP}/view?{qs}") as view_resp:
+        if view_resp.status >= 400:
+            return web.json_response({"error": f"无法从 ComfyUI 读取源图: {src_filename}"}, status=404)
+        img_bytes = await view_resp.read()
+
+    in_name = f"fp_repaint_{int(time.time())}_{Path(src_filename).name}"
+    form = aiohttp.FormData()
+    form.add_field("image", img_bytes, filename=in_name, content_type="image/png")
+    form.add_field("overwrite", "true")
+    async with session.post(f"{COMFY_HTTP}/upload/image", data=form) as up_resp:
+        if up_resp.status >= 400:
+            return web.json_response({"error": "源图上传至 ComfyUI input 失败"}, status=up_resp.status)
+        up_data = await up_resp.json()
+    uploaded_name = up_data.get("name", in_name)
+
+    built = build_character_repaint_graph(body, uploaded_name)
+    async with session.post(
+        f"{COMFY_HTTP}/prompt",
+        json={
+            "prompt": built["graph"],
+            "client_id": client_id,
+            "extra_data": {"preview_method": "latent2rgb"},
+        },
+    ) as resp:
+        text = await resp.text()
+        if resp.status >= 400:
+            return web.json_response({"error": "ComfyUI 拒绝了局部重绘工作流", "detail": text[:800]}, status=resp.status)
+        res = json.loads(text)
+
+    pid = res["prompt_id"]
+    meta = built["meta"]
+    meta["promptId"] = pid
+    meta["startedAt"] = time.time()
+    PENDING_META[pid] = meta
+    return web.json_response({"ok": True, "promptId": pid, "meta": meta})
+
+
+async def handle_interrupt(request: web.Request) -> web.Response:
+    session: aiohttp.ClientSession = request.app["http"]
+    async with session.post(f"{COMFY_HTTP}/interrupt") as resp:
+        return web.json_response({"ok": resp.status < 400})
+
+
+async def handle_history_item(request: web.Request) -> web.Response:
+    pid = request.match_info["prompt_id"]
+    session: aiohttp.ClientSession = request.app["http"]
+    hist = await fetch_comfy_json(session, f"/history/{pid}", timeout=10.0)
+    if pid not in hist:
+        return web.json_response({"ready": False})
+
+    entry_raw = hist[pid]
+    st = entry_raw.get("status", {})
+    if st.get("status_str") == "error":
+        errs = [m for m in st.get("messages", []) if m[0] == "execution_error"]
+        return web.json_response({"ready": True, "error": errs})
+
+    images = []
+    for out_val in entry_raw.get("outputs", {}).values():
+        for im in out_val.get("images", []):
+            qs = urllib.parse.urlencode(
+                {"filename": im["filename"], "subfolder": im.get("subfolder", ""), "type": im.get("type", "output")}
+            )
+            images.append(
+                {
+                    "filename": im["filename"],
+                    "subfolder": im.get("subfolder", ""),
+                    "type": im.get("type", "output"),
+                    "url": f"/api/image?{qs}",
+                }
+            )
+
+    meta = PENDING_META.pop(pid, None)
+    if meta and images:
+        elapsed = round(time.time() - float(meta.get("startedAt", time.time())), 1)
+        record = {
+            **meta,
+            "id": pid,
+            "elapsed": f"{elapsed}s",
+            "image": images[0],
+            "createdAt": int(time.time()),
+        }
+        history = load_json_file(HISTORY_FILE, [])
+        history = [h for h in history if h.get("id") != pid]
+        history.insert(0, record)
+        save_json_file(HISTORY_FILE, history[:60])
+        return web.json_response({"ready": True, "record": record})
+
+    return web.json_response({"ready": True, "images": images})
+
+
+async def handle_image_proxy(request: web.Request) -> web.StreamResponse:
+    qs = request.query_string
+    session: aiohttp.ClientSession = request.app["http"]
+    async with session.get(f"{COMFY_HTTP}/view?{qs}") as resp:
+        if resp.status >= 400:
+            raise web.HTTPNotFound()
+        data = await resp.read()
+        ctype = resp.headers.get("Content-Type", "image/png")
+        headers = {"Cache-Control": "public, max-age=86400"}
+        if request.query.get("download") == "1":
+            fname = request.query.get("filename", "forgepad.png")
+            headers["Content-Disposition"] = f'attachment; filename="{fname}"'
+        return web.Response(body=data, content_type=ctype, headers=headers)
+
+
+async def handle_ws_proxy(request: web.Request) -> web.WebSocketResponse:
+    client_id = request.match_info["client_id"]
+    ws_browser = web.WebSocketResponse(heartbeat=25)
+    await ws_browser.prepare(request)
+
+    session: aiohttp.ClientSession = request.app["http"]
+    try:
+        async with session.ws_connect(f"{COMFY_WS}?clientId={urllib.parse.quote(client_id)}", heartbeat=25) as ws_comfy:
+            async def comfy_to_browser() -> None:
+                async for msg in ws_comfy:
+                    if msg.type == aiohttp.WSMsgType.TEXT:
+                        await ws_browser.send_str(msg.data)
+                    elif msg.type == aiohttp.WSMsgType.BINARY:
+                        raw = msg.data
+                        if len(raw) > 8:
+                            ev_type, img_fmt = struct.unpack(">II", raw[:8])
+                            if ev_type == 1:
+                                await ws_browser.send_bytes(bytes([img_fmt]) + raw[8:])
+                    elif msg.type in (aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.ERROR):
+                        break
+
+            async def browser_to_comfy() -> None:
+                async for msg in ws_browser:
+                    if msg.type in (aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.ERROR):
+                        break
+
+            t1 = asyncio.create_task(comfy_to_browser())
+            t2 = asyncio.create_task(browser_to_comfy())
+            _, pending = await asyncio.wait([t1, t2], return_when=asyncio.FIRST_COMPLETED)
+            for p in pending:
+                p.cancel()
+    except Exception as exc:
+        if not ws_browser.closed:
+            await ws_browser.send_json({"type": "forgepad_error", "message": str(exc)})
+    finally:
+        if not ws_browser.closed:
+            await ws_browser.close()
+    return ws_browser
+
+
+async def on_startup(app: web.Application) -> None:
+    app["http"] = aiohttp.ClientSession()
+    asyncio.create_task(asyncio.to_thread(TAG_INDEX.load))
+    asyncio.create_task(asyncio.to_thread(MOSS_CATALOG.load))
+
+
+async def on_cleanup(app: web.Application) -> None:
+    await app["http"].close()
+
+
+def create_app() -> web.Application:
+    app = web.Application(client_max_size=30 * 1024 * 1024)
+    app.on_startup.append(on_startup)
+    app.on_cleanup.append(on_cleanup)
+
+    app.router.add_get("/", handle_index)
+    app.router.add_static("/static", STATIC_DIR, show_index=False)
+
+    app.router.add_get("/api/bootstrap", handle_bootstrap)
+    app.router.add_get("/api/lora-preview", handle_lora_preview)
+    app.router.add_get("/api/tags/categories", handle_tags_categories)
+    app.router.add_get("/api/tags/search", handle_tags_search)
+    app.router.add_post("/api/tags/favorites", handle_save_favorites)
+    app.router.add_get("/api/moss-catalog/summary", handle_moss_catalog_summary)
+    app.router.add_get("/api/moss-catalog/browse", handle_moss_catalog_browse)
+    app.router.add_post("/api/moss-catalog/favorites", handle_moss_catalog_favorites)
+    app.router.add_get("/api/moss-catalog/thumb", handle_moss_catalog_thumb)
+    app.router.add_get("/api/presets", handle_get_presets)
+    app.router.add_post("/api/presets", handle_save_preset)
+    app.router.add_delete("/api/presets/{preset_id}", handle_delete_preset)
+    app.router.add_post("/api/upload-image", handle_upload_image)
+    app.router.add_post("/api/preprocess", handle_preprocess)
+    app.router.add_post("/api/generate", handle_generate)
+    app.router.add_post("/api/repaint-character", handle_repaint_character)
+    app.router.add_post("/api/interrupt", handle_interrupt)
+    app.router.add_get("/api/history/{prompt_id}", handle_history_item)
+    app.router.add_get("/api/image", handle_image_proxy)
+    app.router.add_get("/ws/{client_id}", handle_ws_proxy)
+
+    return app
+
+
+if __name__ == "__main__":
+    host = str(CFG.get("host", "0.0.0.0"))
+    port = int(CFG.get("port", 7865))
+    ips = get_lan_ips()
+    print(f"ForgePad running at http://127.0.0.1:{port}")
+    for ip in ips:
+        print(f"  iPad / LAN URL : http://{ip}:{port}")
+    print(f"  ComfyUI backend: {COMFY_HTTP}")
+    web.run_app(create_app(), host=host, port=port, print=None)

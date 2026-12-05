@@ -1,0 +1,11 @@
+{
+  "comfy_url": "http://127.0.0.1:8188",
+  "comfy_root": "",
+  "python_path": "",
+  "port": 7865,
+  "host": "0.0.0.0",
+  "moss_styles_json": "",
+  "tag_zh_yaml": "",
+  "tag_danbooru_csv": "",
+  "hf_mirror": "https://huggingface.co"
+}

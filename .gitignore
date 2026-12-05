@@ -1,0 +1,20 @@
+# Local machine configuration & user data
+config.json
+data/*.json
+data/*.gz
+data/*.yaml
+data/*.csv
+data/*.tmp
+data/moss_thumbs/
+
+# Python artifacts
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

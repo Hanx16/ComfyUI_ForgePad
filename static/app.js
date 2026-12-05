@@ -1,0 +1,2113 @@
+(() => {
+  "use strict";
+
+  const $ = (id) => document.getElementById(id);
+  const CLIENT_ID = "fp_" + Math.random().toString(36).slice(2, 10);
+
+  const ASPECT_PRESETS = [
+    { id: "3:4", w: 896, h: 1152, rw: 16, rh: 22 },
+    { id: "2:3", w: 832, h: 1216, rw: 14, rh: 22 },
+    { id: "1:1", w: 1024, h: 1024, rw: 18, rh: 18 },
+    { id: "4:3", w: 1152, h: 896, rw: 22, rh: 16 },
+    { id: "16:9", w: 1280, h: 720, rw: 24, rh: 14 },
+  ];
+
+  const CHAR_COLORS = ["#6366f1", "#ec4899", "#10b981", "#f59e0b", "#06b6d4", "#a855f7", "#ef4444", "#84cc16"];
+  const CHAR_LETTERS = "ABCDEFGHIJK";
+
+  const COMP_PRESETS = [
+    {
+      id: "center_solo", label: "单人居中", workflows: ["anima", "moss"],
+      chars: [{ x: 0.5, y: 0.5, w: 0.60, h: 1.0, scale: "medium" }],
+    },
+    {
+      id: "left_third", label: "左三分壁纸", workflows: ["anima", "moss"],
+      suggestRatio: [1280, 720],
+      chars: [{ x: 0.28, y: 0.55, w: 0.45, h: 1.0, scale: "medium" }],
+    },
+    {
+      id: "right_third", label: "右三分壁纸", workflows: ["anima", "moss"],
+      suggestRatio: [1280, 720],
+      chars: [{ x: 0.72, y: 0.55, w: 0.45, h: 1.0, scale: "medium" }],
+    },
+    {
+      id: "wide_scenic", label: "远景大留白", workflows: ["anima", "moss"],
+      suggestRatio: [1280, 720],
+      chars: [{ x: 0.30, y: 0.72, w: 0.36, h: 0.72, scale: "far" }],
+    },
+    {
+      id: "duo_side", label: "双人左右并肩", workflows: ["anima", "moss"],
+      suggestRatio: [1152, 896],
+      chars: [
+        { x: 0.28, y: 0.52, w: 0.52, h: 1.0, scale: "medium" },
+        { x: 0.72, y: 0.52, w: 0.52, h: 1.0, scale: "medium" },
+      ],
+    },
+    {
+      id: "duo_depth", label: "双人前近后远", workflows: ["anima", "moss"],
+      suggestRatio: [1152, 896],
+      chars: [
+        { x: 0.68, y: 0.60, w: 0.52, h: 1.0, scale: "close" },
+        { x: 0.28, y: 0.42, w: 0.42, h: 0.85, scale: "far" },
+      ],
+    },
+    {
+      id: "trio_line", label: "三人合影 (MOSS)", workflows: ["moss"],
+      suggestRatio: [1280, 720],
+      chars: [
+        { x: 0.20, y: 0.52, w: 0.34, h: 1.0, scale: "medium" },
+        { x: 0.50, y: 0.50, w: 0.34, h: 1.0, scale: "medium" },
+        { x: 0.80, y: 0.52, w: 0.34, h: 1.0, scale: "medium" },
+      ],
+    },
+    {
+      id: "quad_line", label: "四人排排站 (MOSS)", workflows: ["moss"],
+      suggestRatio: [1280, 720],
+      chars: [
+        { x: 0.14, y: 0.52, w: 0.25, h: 1.0, scale: "medium" },
+        { x: 0.38, y: 0.52, w: 0.25, h: 1.0, scale: "medium" },
+        { x: 0.62, y: 0.52, w: 0.25, h: 1.0, scale: "medium" },
+        { x: 0.86, y: 0.52, w: 0.25, h: 1.0, scale: "medium" },
+      ],
+    },
+  ];
+
+  const PROMPT_SCHEMAS = {
+    anima: {
+      orderHint: "Anima 顺序：1 画质人数 → 2 角色外观 → 3 动作场景 → 4 画风补充（逗号分隔，无括号权重）",
+      fields: [
+        { key: "quality", num: 1, label: "画质与人数", placeholder: "masterpiece, best quality, 1girl, solo", rows: 1 },
+        { key: "character", num: 2, label: "角色与外观", placeholder: "触发词、发色、瞳色、服装（如 silver hair, blue eyes, white beret, sailor uniform）", rows: 2 },
+        { key: "scene", num: 3, label: "动作与场景", placeholder: "upper body, standing, sunlit rooftop, golden hour, wind in hair", rows: 2 },
+        { key: "style", num: 4, label: "画风与补充", placeholder: "anime coloring, depth of field", rows: 1 },
+      ],
+    },
+    moss: {
+      orderHint: "MOSS 顺序（靠前权重大）：1 主体角色 → 2 动作姿势 → 3 场景光线 → 4 画风镜头（英文自然句）",
+      fields: [
+        { key: "subject", num: 1, label: "主体 / 角色外观", placeholder: "A silver-haired anime girl in a white sundress", rows: 2 },
+        { key: "action", num: 2, label: "动作 / 姿势与表情", placeholder: "standing relaxed, gentle smile, wind moving her hair", rows: 1 },
+        { key: "scene", num: 3, label: "场景与光线", placeholder: "in a sunlit classroom by the window, warm afternoon light", rows: 2, hasMossScenes: true },
+        { key: "style", num: 4, label: "画风与镜头", placeholder: "cel shading anime key visual, clean lineart, upper body, 85mm lens", rows: 1 },
+      ],
+    },
+  };
+
+  const MOSS_PRESET_LABELS = {
+    anime: ["纯动漫", "赛璐璐番剧感"],
+    impasto: ["厚涂油画", "浓色笔触"],
+    novel: ["轻小说", "薄涂水彩无字"],
+    real: ["写实融合", "实景+动漫人"],
+    manga_bw: ["黑白漫画", "纯黑白网点"],
+    manga_color: ["淡彩漫画", "轻日常淡彩"],
+  };
+
+  const CN_MODELS = [
+    { id: "pose", label: "姿势 Pose (anima-lllite-pose-1)", defaultPrep: "dwpose" },
+    { id: "lineart", label: "线稿 Lineart (anima-lllite-lineart-1)", defaultPrep: "anime_lineart" },
+    { id: "depth", label: "深度 Depth (anima-lllite-depth-1)", defaultPrep: "depth_anything_v2" },
+  ];
+
+  const CN_PREPROCESSORS = [
+    { id: "dwpose", label: "DWPose 骨骼提取" },
+    { id: "anime_lineart", label: "AnimeLineArt 动漫线稿" },
+    { id: "depth_anything_v2", label: "DepthAnythingV2 深度图" },
+    { id: "none", label: "跳过预处理 (已处理控制图)" },
+  ];
+
+  const state = {
+    boot: null,
+    ws: null,
+    activeView: "studio", // 'studio' | 'shop'
+    mobileTab: "create",
+    workflow: "anima",
+    promptMode: "structured",
+    animaCheckpoint: "anima-base-v1.0.safetensors",
+    mossPreset: "anime",
+    mossTurbo: false,
+    animaFields: {
+      quality: "masterpiece, best quality, 1girl, solo",
+      character: "silver hair, long hair, blue eyes, sailor uniform",
+      scene: "upper body, standing by sunlit classroom window, gentle smile, warm afternoon light",
+      style: "anime coloring, depth of field",
+    },
+    mossFields: {
+      subject: "A silver-haired anime girl in a white sundress",
+      action: "standing relaxed by the window, gentle smile, wind moving her hair",
+      scene: "in a sunlit Japanese high school classroom by the window, warm afternoon light",
+      style: "cel shading anime key visual, clean lineart, upper body, 85mm lens",
+    },
+    rawPrompt: "",
+    neg: "worst quality, low quality, score_1, score_2, score_3, bad anatomy, extra fingers, blurry",
+    negOpen: true,
+    width: 896,
+    height: 1152,
+    steps: 26,
+    cfg: 4.0,
+    sampler: "er_sde",
+    scheduler: "simple",
+    seed: -1,
+    lastSeed: null,
+    loras: [],
+    hires: {
+      enabled: false,
+      scale: 1.5,
+      upscaler: "RealESRGAN_x4plus.pth",
+      denoise: 0.38,
+      steps: 12,
+      tiledVae: true,
+    },
+    controlnet: {
+      enabled: false,
+      units: [
+        {
+          enabled: true,
+          type: "pose",
+          preprocessor: "dwpose",
+          strength: 0.85,
+          startPercent: 0.0,
+          endPercent: 0.85,
+          imageName: "",
+          localPreviewUrl: "",
+          preprocessedUrl: "",
+        },
+      ],
+      uploadingUnitIdx: 0,
+    },
+    composition: {
+      enabled: false,
+      preset: "left_third",
+      route: "spatial", // 'spatial' | 'regional' (Anima only)
+      regionalEnd: 0.65,
+      selectedCharIdx: 0,
+      characters: [
+        { x: 0.28, y: 0.55, w: 0.45, h: 1.0, scale: "medium", strength: 1.0, prompt: "" },
+      ],
+    },
+    isGenerating: false,
+    activePromptId: null,
+    liveBlobUrl: null,
+    history: [],
+    activeHistoryId: null,
+    presets: [],
+    newPresetType: "full",
+    // Anima Tag Storefront
+    tagCategories: [],
+    tagLoaded: false,
+    tagAisle: "c0",
+    tagSubcat: "all",
+    tagRouting: "auto",
+    tagSearch: "",
+    tagSearchHits: [],
+    tagConvertSpaces: true,
+    favoriteTags: [],
+    // MOSS Character Storefront
+    mossSummary: null,
+    mossAisle: "all", // 'favorites' | 'all' | 'styles' | series name
+    mossGender: "all",
+    mossHair: "all",
+    mossSearch: "",
+    mossPage: 1,
+    mossTotal: 0,
+    mossItems: [],
+    mossTarget: "add_comp", // 'subject' | 'add_comp' | 'replace_selected'
+    mossFavorites: [],
+    // LoRA picker
+    loraCat: "recommended",
+    loraSearch: "",
+    // Repaint modal
+    repaintBoxKey: "left",
+    repaintDenoise: 0.65,
+  };
+
+  function toast(msg) {
+    const el = $("toast");
+    el.textContent = msg;
+    el.classList.remove("hidden");
+    clearTimeout(el._t);
+    el._t = setTimeout(() => el.classList.add("hidden"), 2400);
+  }
+
+  async function api(url, opts = {}) {
+    const resp = await fetch(url, opts);
+    const text = await resp.text();
+    let data = {};
+    try { data = JSON.parse(text); } catch { data = { raw: text }; }
+    if (!resp.ok) throw new Error(data.error || data.detail || `HTTP ${resp.status}`);
+    return data;
+  }
+
+  function getFields() {
+    return state.workflow === "anima" ? state.animaFields : state.mossFields;
+  }
+
+  function gridPosPhrase(x, y, scale) {
+    const h = x < 0.28 ? "on the far left" : x < 0.44 ? "on the left" : x <= 0.56 ? "in the center" : x <= 0.72 ? "on the right" : "on the far right";
+    const v = y < 0.32 ? "in the upper background" : y > 0.68 ? "in the lower foreground" : "";
+    const s = scale === "close" ? "in the close foreground" : scale === "far" ? "further back in the distance" : "";
+    return [h, v, s].filter(Boolean).join(", ");
+  }
+
+  function compilePromptPreview() {
+    if (state.promptMode === "raw") return state.rawPrompt.trim();
+    const f = getFields();
+    const comp = state.composition;
+    const validChars = comp.characters.filter((c) => (c.prompt || "").trim());
+
+    if (!comp.enabled || !validChars.length) {
+      const order = state.workflow === "anima" ? ["quality", "character", "scene", "style"] : ["subject", "action", "scene", "style"];
+      return order.map((k) => (f[k] || "").trim()).filter(Boolean).join(", ");
+    }
+
+    const sorted = [...validChars].sort((a, b) => a.x - b.x);
+    if (state.workflow === "moss") {
+      const sents = [];
+      if (sorted.length === 1) {
+        const c = sorted[0];
+        let lead = `${c.prompt.trim().replace(/\.$/, "")}, positioned ${gridPosPhrase(c.x, c.y, c.scale)}`;
+        if (comp.preset === "left_third" || comp.preset === "right_third") {
+          lead += `, rule of thirds with scenic negative space on the ${c.x < 0.5 ? "right" : "left"} side`;
+        } else if (comp.preset === "wide_scenic") {
+          lead += ", wide landscape vista with vast open sky";
+        }
+        if (f.action.trim()) lead += `, ${f.action.trim().replace(/\.$/, "")}`;
+        sents.push(lead + ".");
+        if (f.scene.trim()) sents.push(f.scene.trim().replace(/\.$/, "") + ".");
+      } else {
+        let head = `${sorted.length} characters together in a single unified scene`;
+        if (f.scene.trim()) head += `, ${f.scene.trim().replace(/\.$/, "")}`;
+        if (f.action.trim()) head += `, ${f.action.trim().replace(/\.$/, "")}`;
+        sents.push(head + ".");
+        sorted.forEach((c) => {
+          const p = gridPosPhrase(c.x, c.y, c.scale);
+          sents.push(`${p.charAt(0).toUpperCase() + p.slice(1)}, ${c.prompt.trim().replace(/\.$/, "")}.`);
+        });
+      }
+      if (f.style.trim()) sents.push(f.style.trim().replace(/\.$/, "") + ".");
+      return sents.join(" ");
+    }
+
+    // Anima preview
+    if (sorted.length === 1) {
+      const c = sorted[0];
+      const pos = gridPosPhrase(c.x, c.y, c.scale);
+      const extra = (comp.preset === "left_third" || comp.preset === "right_third")
+        ? `rule of thirds, character positioned ${pos}, wide scenic negative space on the ${c.x < 0.5 ? "right" : "left"}`
+        : `character positioned ${pos}`;
+      return [f.quality, c.prompt, extra, f.scene, f.style].map((x) => (x || "").trim()).filter(Boolean).join(", ");
+    }
+    const modeTag = comp.route === "regional" ? "[区域条件强隔离 0→65%] " : "";
+    const parts = sorted.slice(0, 2).map((c) => `The character ${gridPosPhrase(c.x, c.y, c.scale)}: ${c.prompt.trim()}`);
+    return modeTag + [f.quality, "standing together in a single unified scene", f.scene].filter(Boolean).join(", ") + ". " + parts.join(". ") + (f.style.trim() ? `. ${f.style.trim()}` : "");
+  }
+
+  // -------------------- WebSocket Live Progress & Preview --------------------
+  function connectWS() {
+    const proto = location.protocol === "https:" ? "wss:" : "ws:";
+    const ws = new WebSocket(`${proto}//${location.host}/ws/${CLIENT_ID}`);
+    ws.binaryType = "arraybuffer";
+    state.ws = ws;
+
+    ws.onopen = () => updateStatus("connected");
+    ws.onclose = () => {
+      updateStatus("disconnected");
+      setTimeout(connectWS, 3000);
+    };
+    ws.onmessage = async (ev) => {
+      if (typeof ev.data === "string") {
+        let msg;
+        try { msg = JSON.parse(ev.data); } catch { return; }
+        handleWsJson(msg);
+      } else {
+        // Binary live preview frame: byte 0 = format (1=jpeg, 2=png), rest = image bytes
+        const buf = new Uint8Array(ev.data);
+        if (buf.length < 10) return;
+        const mime = buf[0] === 2 ? "image/png" : "image/jpeg";
+        const blob = new Blob([buf.subarray(1)], { type: mime });
+        if (state.liveBlobUrl) URL.revokeObjectURL(state.liveBlobUrl);
+        state.liveBlobUrl = URL.createObjectURL(blob);
+        const img = $("stage-img");
+        img.src = state.liveBlobUrl;
+        img.classList.remove("hidden");
+        $("stage-placeholder").classList.add("hidden");
+        $("live-badge").classList.remove("hidden");
+        $("stage-mode-badge").textContent = "实时采样预览";
+      }
+    };
+  }
+
+  async function handleWsJson(msg) {
+    const t = msg.type;
+    const d = msg.data || {};
+    if (t === "progress") {
+      const val = Number(d.value || 0);
+      const max = Number(d.max || 1);
+      const pct = Math.min(100, Math.round((val / max) * 100));
+      $("progress-bar").style.width = `${pct}%`;
+      $("progress-step-text").textContent = `Step ${val} / ${max} (${pct}%)`;
+      $("live-badge-text").textContent = `LIVE · Step ${val}/${max}`;
+    } else if (t === "executing") {
+      if (d.node) {
+        $("progress-phase").textContent = `执行节点 #${d.node}...`;
+      } else if (d.prompt_id && d.prompt_id === state.activePromptId) {
+        await finalizePrompt(d.prompt_id);
+      }
+    } else if (t === "executed" && d.prompt_id === state.activePromptId) {
+      await finalizePrompt(d.prompt_id);
+    } else if (t === "execution_error" && d.prompt_id === state.activePromptId) {
+      setGenerating(false);
+      toast(`生成报错：${d.exception_message || "请检查 ComfyUI 日志"}`);
+    }
+  }
+
+  async function finalizePrompt(pid) {
+    if (!state.activePromptId || state.activePromptId !== pid) return;
+    try {
+      const res = await api(`/api/history/${pid}`);
+      if (!res.ready) return;
+      state.activePromptId = null;
+      setGenerating(false);
+      if (res.error) {
+        toast("ComfyUI 执行出错，请查看控制台详情");
+        return;
+      }
+      if (res.record) {
+        state.lastSeed = res.record.seed;
+        state.history = [res.record, ...state.history.filter((h) => h.id !== res.record.id)].slice(0, 50);
+        state.activeHistoryId = res.record.id;
+        renderSampling();
+        renderStage();
+        toast(`出图完成 · ${res.record.outW}×${res.record.outH} · 耗时 ${res.record.elapsed}`);
+      }
+    } catch (e) {
+      console.error(e);
+    }
+  }
+
+  function updateStatus(mode) {
+    const dot = $("status-dot");
+    const txt = $("status-text");
+    if (state.isGenerating) {
+      dot.className = "status-dot warn";
+      txt.textContent = "ComfyUI 推理中 · 1 张任务运行";
+    } else if (mode === "connected" && state.boot?.comfyOnline) {
+      dot.className = "status-dot";
+      const gpu = state.boot.systemStats?.devices?.[0]?.name?.split(":")[0] || "GPU 就绪";
+      txt.textContent = `ComfyUI 已连接 · ${gpu}`;
+    } else if (mode === "disconnected") {
+      dot.className = "status-dot err";
+      txt.textContent = "WebSocket 重连中...";
+    } else {
+      dot.className = "status-dot err";
+      txt.textContent = "ComfyUI 未启动 (127.0.0.1:8188)";
+    }
+  }
+
+  // -------------------- Rendering Core Views --------------------
+  function renderViewSwitch() {
+    const isShop = state.activeView === "shop";
+    $("view-studio").classList.toggle("hidden", isShop);
+    $("view-anima-shop").classList.toggle("hidden", !(isShop && state.workflow === "anima"));
+    $("view-moss-shop").classList.toggle("hidden", !(isShop && state.workflow === "moss"));
+
+    $("view-btn-studio").classList.toggle("active", !isShop);
+    $("view-btn-shop").classList.toggle("active", isShop);
+    $("shop-tab-label").textContent = state.workflow === "anima" ? "标签超市 (11类)" : "MOSS 角色商店 (3.4w)";
+    $("btn-go-shop").textContent = state.workflow === "anima" ? "逛标签超市 →" : "逛 MOSS 角色商店 →";
+    $("btn-shop-sticky").textContent = state.workflow === "anima" ? "标签超市" : "角色商店";
+  }
+
+  function renderWorkflowHeader() {
+    const isAnima = state.workflow === "anima";
+    $("wf-btn-anima").classList.toggle("active", isAnima);
+    $("wf-btn-moss").classList.toggle("active", !isAnima);
+
+    $("anima-model-panel").classList.toggle("hidden", !isAnima);
+    $("moss-preset-panel").classList.toggle("hidden", isAnima);
+    $("controlnet-card").classList.toggle("hidden", !isAnima);
+
+    $("model-section-label").textContent = isAnima ? "Anima 底模选择" : "MOSS 底模与画风预设";
+    $("workflow-arch-badge").textContent = isAnima ? "Qwen3-0.6B · Qwen-Image VAE" : "Qwen3.5-9B · Flux2 VAE";
+    $("slg-pill").textContent = isAnima ? "Cosmos-Predict2 DiT" : "SLG 层 22 · 自动启用";
+    $("preset-count-pill").textContent = state.presets.length;
+
+    if (isAnima) {
+      $("anima-checkpoint").value = state.animaCheckpoint;
+    } else {
+      $("moss-turbo-toggle").checked = state.mossTurbo;
+      const presets = state.boot?.mossLibrary?.presets || {};
+      $("moss-preset-chips").innerHTML = Object.keys(MOSS_PRESET_LABELS)
+        .filter((k) => presets[k] || true)
+        .map((k) => {
+          const [name, desc] = MOSS_PRESET_LABELS[k];
+          return `<button type="button" data-mp="${k}" class="chip-card ${state.mossPreset === k ? "active" : ""}">
+            <span style="font-size:12px;font-weight:700;">${name}</span>
+            <span class="text-xs" style="opacity:0.78;">${desc}</span>
+          </button>`;
+        }).join("");
+      document.querySelectorAll("[data-mp]").forEach((btn) => {
+        btn.onclick = () => applyMossPreset(btn.dataset.mp);
+      });
+    }
+    renderViewSwitch();
+  }
+
+  function renderPromptComposer() {
+    const schema = PROMPT_SCHEMAS[state.workflow];
+    const f = getFields();
+    const isStruct = state.promptMode === "structured";
+
+    $("pmode-structured").classList.toggle("active", isStruct);
+    $("pmode-raw").classList.toggle("active", !isStruct);
+    $("prompt-order-banner").textContent = schema.orderHint;
+    $("structured-fields").classList.toggle("hidden", !isStruct);
+    $("raw-prompt-wrap").classList.toggle("hidden", isStruct);
+
+    if (isStruct) {
+      const scenes = state.boot?.mossLibrary?.scene_library || {};
+      $("structured-fields").innerHTML = schema.fields.map((fd) => {
+        const val = f[fd.key] || "";
+        const disabledByComp = state.composition.enabled && ((state.workflow === "anima" && fd.key === "character") || (state.workflow === "moss" && fd.key === "subject"));
+        const sceneBar = fd.hasMossScenes && Object.keys(scenes).length ? `
+          <div class="h-scroll" style="margin-top:4px;">
+            <span class="text-xs muted" style="flex-shrink:0;align-self:center;">场景库：</span>
+            ${Object.keys(scenes).map((sk) => `<button type="button" data-mscene="${sk}" class="btn btn-sm btn-ghost" style="flex-shrink:0;">${sk}</button>`).join("")}
+          </div>` : "";
+        const shopQuick = state.workflow === "anima"
+          ? `<button type="button" data-slot-shop="${fd.key}" class="btn btn-sm btn-ghost" style="color:var(--link);">+ 挑标签</button>`
+          : (fd.key === "subject" ? `<button type="button" id="btn-moss-subject-shop" class="btn btn-sm btn-ghost" style="color:var(--link);">+ 选已知角色</button>` : "");
+
+        return `<div class="sub-box" style="${disabledByComp ? "opacity:0.55;" : ""}">
+          <div class="row-between">
+            <span class="row" style="font-size:12px;font-weight:700;">
+              <span class="field-num">${fd.num}</span>
+              <span>${fd.label}</span>
+              ${disabledByComp ? `<span class="pill">已由下方构图角色栏接管</span>` : ""}
+            </span>
+            <div class="row" style="gap:4px;">
+              ${shopQuick}
+              ${val ? `<button type="button" data-clear-fd="${fd.key}" class="btn btn-sm btn-ghost muted">清空</button>` : ""}
+            </div>
+          </div>
+          <textarea data-fd="${fd.key}" rows="${fd.rows}" placeholder="${fd.placeholder}">${escapeHtml(val)}</textarea>
+          ${sceneBar}
+        </div>`;
+      }).join("");
+
+      document.querySelectorAll("[data-fd]").forEach((ta) => {
+        ta.oninput = () => { f[ta.dataset.fd] = ta.value; renderCompiledPreview(); };
+      });
+      document.querySelectorAll("[data-clear-fd]").forEach((btn) => {
+        btn.onclick = () => { f[btn.dataset.clearFd] = ""; renderPromptComposer(); };
+      });
+      document.querySelectorAll("[data-slot-shop]").forEach((btn) => {
+        btn.onclick = () => {
+          state.tagRouting = btn.dataset.slotShop;
+          openStorefront();
+        };
+      });
+      const mossSubShop = $("btn-moss-subject-shop");
+      if (mossSubShop) {
+        mossSubShop.onclick = () => { state.mossTarget = "subject"; openStorefront(); };
+      }
+      document.querySelectorAll("[data-mscene]").forEach((btn) => {
+        btn.onclick = () => {
+          state.mossFields.scene = scenes[btn.dataset.mscene] || "";
+          renderPromptComposer();
+          toast(`已填入 MOSS 场景：${btn.dataset.mscene}`);
+        };
+      });
+    } else {
+      $("raw-prompt-input").value = state.rawPrompt;
+    }
+
+    renderCompiledPreview();
+    renderNegative();
+  }
+
+  function renderCompiledPreview() {
+    const txt = compilePromptPreview();
+    $("compiled-preview").textContent = txt || "（尚未输入正向提示词）";
+    $("compiled-len").textContent = `${txt.length} 字符`;
+  }
+
+  function renderNegative() {
+    $("neg-input").value = state.neg;
+    $("neg-wrapper").classList.toggle("hidden", !state.negOpen);
+    $("neg-chevron").textContent = state.negOpen ? "▴" : "▾";
+    $("neg-status-pill").textContent = state.neg.trim() ? "已填" : "留空";
+
+    const chips = state.workflow === "anima"
+      ? [
+          ["+通用画质负向", "worst quality, low quality, score_1, score_2, score_3, bad anatomy, extra fingers"],
+          ["+防分屏白线", "split screen, vertical split, white border, divider line, comic panel, 2koma"],
+          ["+去水印文字", "watermark, text, signature, username, logo, blurry"],
+        ]
+      : [
+          ["+去标题文字", "text, title, logo, letters, caption"],
+          ["+去漫画气泡", "speech bubble, dialogue bubble, sound effect"],
+          ["+纯黑白去色", "color, colored eyes, blush, pink, saturated colors, gradient"],
+        ];
+    $("neg-quick-chips").innerHTML = chips
+      .map(([lbl, val]) => `<button type="button" data-neg-add="${escapeAttr(val)}" class="btn btn-sm btn-ghost">${lbl}</button>`)
+      .join("");
+    document.querySelectorAll("[data-neg-add]").forEach((btn) => {
+      btn.onclick = () => {
+        const v = btn.dataset.negAdd;
+        state.neg = state.neg.trim() ? `${state.neg.trim()}, ${v}` : v;
+        renderNegative();
+      };
+    });
+  }
+
+  // -------------------- Composition & Positioning (Single + Multi) --------------------
+  function renderComposition() {
+    const comp = state.composition;
+    const isAnima = state.workflow === "anima";
+    const maxChars = isAnima ? 2 : 11;
+
+    if (isAnima && comp.characters.length > 2) {
+      comp.characters = comp.characters.slice(0, 2);
+      comp.selectedCharIdx = Math.min(comp.selectedCharIdx, comp.characters.length - 1);
+    }
+
+    $("comp-toggle").checked = comp.enabled;
+    $("comp-body").classList.toggle("hidden", !comp.enabled);
+    $("comp-badge").textContent = comp.enabled ? `${comp.characters.length} 人 · ${comp.route === "regional" && isAnima ? "区域隔离" : "空间句"}` : "未开启";
+    $("comp-badge").className = comp.enabled ? "pill pill-accent" : "pill";
+    if (!comp.enabled) return;
+
+    // Presets
+    const availPresets = COMP_PRESETS.filter((p) => p.workflows.includes(state.workflow));
+    $("comp-preset-chips").innerHTML = availPresets.map((p) => `
+      <button type="button" data-cpreset="${p.id}" class="btn btn-sm ${comp.preset === p.id ? "btn-primary" : "btn-ghost"}">${p.label}</button>
+    `).join("");
+    document.querySelectorAll("[data-cpreset]").forEach((btn) => {
+      btn.onclick = () => applyCompPreset(btn.dataset.cpreset);
+    });
+
+    // 5x5 Interactive Grid
+    const gridEl = $("comp-grid");
+    gridEl.style.aspectRatio = `${state.width} / ${state.height}`;
+    let cellsHtml = "";
+    for (let r = 0; r < 5; r++) {
+      for (let c = 0; c < 5; c++) {
+        cellsHtml += `<button type="button" class="comp-cell" data-gc="${c}" data-gr="${r}"></button>`;
+      }
+    }
+    const overlays = comp.characters.map((ch, i) => {
+      const col = CHAR_COLORS[i % CHAR_COLORS.length];
+      const letter = CHAR_LETTERS[i] || String(i + 1);
+      const selected = i === comp.selectedCharIdx;
+      const bw = (ch.w || 0.45) * 100;
+      const bh = (ch.h || 1.0) * 100;
+      const left = Math.max(0, Math.min(100 - bw, ch.x * 100 - bw / 2));
+      const top = Math.max(0, Math.min(100 - bh, ch.y * 100 - bh / 2));
+      return `
+        <div class="comp-region-box" style="left:${left}%;top:${top}%;width:${bw}%;height:${bh}%;background:${col};border-color:${col};"></div>
+        <div class="comp-marker" style="left:${ch.x * 100}%;top:${ch.y * 100}%;background:${col};${selected ? "outline:2px solid #fff;" : ""}">
+          角色 ${letter}
+        </div>`;
+    }).join("");
+    gridEl.innerHTML = cellsHtml + overlays;
+
+    gridEl.querySelectorAll(".comp-cell").forEach((cell) => {
+      cell.onclick = () => {
+        const c = Number(cell.dataset.gc);
+        const r = Number(cell.dataset.gr);
+        const ch = comp.characters[comp.selectedCharIdx];
+        if (!ch) return;
+        ch.x = +((c + 0.5) / 5).toFixed(2);
+        ch.y = +((r + 0.5) / 5).toFixed(2);
+        renderComposition();
+        renderCompiledPreview();
+      };
+    });
+
+    const addBtn = $("btn-add-comp-char");
+    addBtn.disabled = comp.characters.length >= maxChars;
+    addBtn.textContent = isAnima
+      ? (comp.characters.length >= 2 ? "Anima 上限 2 人" : "+ 添加第 2 人")
+      : `+ 添加角色 (${comp.characters.length}/11)`;
+
+    // Character cards
+    $("comp-char-list").innerHTML = comp.characters.map((ch, idx) => {
+      const col = CHAR_COLORS[idx % CHAR_COLORS.length];
+      const letter = CHAR_LETTERS[idx] || String(idx + 1);
+      const selected = idx === comp.selectedCharIdx;
+      return `
+        <div class="sub-box" style="${selected ? `border-color:${col};` : ""}">
+          <div class="row-between">
+            <button type="button" data-sel-char="${idx}" class="row" style="font-size:12px;font-weight:700;">
+              <span style="width:12px;height:12px;border-radius:99px;background:${col};display:inline-block;"></span>
+              <span>角色 ${letter}</span>
+              <span class="pill mono">${gridPosPhrase(ch.x, ch.y, ch.scale)}</span>
+            </button>
+            <div class="row" style="gap:4px;">
+              <select data-cscale="${idx}" style="width:auto;padding:4px 8px;font-size:12px;">
+                <option value="close" ${ch.scale === "close" ? "selected" : ""}>前景</option>
+                <option value="medium" ${ch.scale === "medium" ? "selected" : ""}>中景</option>
+                <option value="far" ${ch.scale === "far" ? "selected" : ""}>远景</option>
+              </select>
+              <button type="button" data-cshop="${idx}" class="btn btn-sm btn-ghost" style="color:var(--link);">
+                ${isAnima ? "+ 挑标签" : "+ 选角色"}
+              </button>
+              ${comp.characters.length > 1 ? `<button type="button" data-cdel="${idx}" class="btn btn-sm btn-ghost">✕</button>` : ""}
+            </div>
+          </div>
+          <textarea data-cprompt="${idx}" rows="2" placeholder="${isAnima ? "该角色的专属外观/服装/动作 tag（如 red hair, twintails, maid dress）" : "该角色的英文外观或从 MOSS 角色商店点选（如 hatsune miku from vocaloid...）"}">${escapeHtml(ch.prompt || "")}</textarea>
+        </div>`;
+    }).join("");
+
+    document.querySelectorAll("[data-sel-char]").forEach((btn) => {
+      btn.onclick = () => { comp.selectedCharIdx = Number(btn.dataset.selChar); renderComposition(); };
+    });
+    document.querySelectorAll("[data-cscale]").forEach((sel) => {
+      sel.onchange = () => { comp.characters[Number(sel.dataset.cscale)].scale = sel.value; renderComposition(); renderCompiledPreview(); };
+    });
+    document.querySelectorAll("[data-cprompt]").forEach((ta) => {
+      ta.onfocus = () => { comp.selectedCharIdx = Number(ta.dataset.cprompt); };
+      ta.oninput = () => { comp.characters[Number(ta.dataset.cprompt)].prompt = ta.value; renderCompiledPreview(); };
+    });
+    document.querySelectorAll("[data-cdel]").forEach((btn) => {
+      btn.onclick = () => {
+        comp.characters.splice(Number(btn.dataset.cdel), 1);
+        comp.selectedCharIdx = Math.max(0, Math.min(comp.selectedCharIdx, comp.characters.length - 1));
+        renderComposition();
+        renderCompiledPreview();
+      };
+    });
+    document.querySelectorAll("[data-cshop]").forEach((btn) => {
+      btn.onclick = () => {
+        const i = Number(btn.dataset.cshop);
+        comp.selectedCharIdx = i;
+        if (isAnima) {
+          state.tagRouting = `char_${i}`;
+        } else {
+          state.mossTarget = "replace_selected";
+        }
+        openStorefront();
+      };
+    });
+
+    // Route selector with empirical pros/cons
+    if (isAnima) {
+      $("comp-route-heading").textContent = "Anima 构图/双人生成路线（实测推荐说明）：";
+      $("comp-route-options").innerHTML = `
+        <button type="button" data-croute="spatial" class="route-opt ${comp.route === "spatial" ? "active" : ""}">
+          <div class="row-between">
+            <span style="font-size:12px;font-weight:700;">① 空间句直出 + 自动防分屏（默认推荐）</span>
+            <span class="pill">1× 速度 (~50s)</span>
+          </div>
+          <span class="text-xs muted">优点：速度快、互动自然、零串色；局限：单次出图不能给左右两人挂不同角色 LoRA（可在成图后点「单人局部重绘」补挂）。</span>
+        </button>
+        <button type="button" data-croute="regional" class="route-opt ${comp.route === "regional" ? "active" : ""}">
+          <div class="row-between">
+            <span style="font-size:12px;font-weight:700;">② 区域条件强隔离（进阶可选）</span>
+            <span class="pill">1.6× 耗时 (~80s)</span>
+          </div>
+          <span class="text-xs muted">优点：前 65% 步数按左右区域强隔离防串色（已锁 default 规避 5D 报错）；局限：耗时增加且偶发前后遮挡。</span>
+        </button>
+        <div class="sub-box text-xs muted">
+          <strong>提示：</strong>如需给左右角色各自挂载不同角色 LoRA，推荐先用路线 ① 出构图，再点右侧成图下方的 <strong>「单人局部重绘」</strong>（自动调用 <span class="mono">anima-lllite-inpainting-v2</span>，另一侧 100% 不动）。
+        </div>`;
+      document.querySelectorAll("[data-croute]").forEach((btn) => {
+        btn.onclick = () => { comp.route = btn.dataset.croute; renderComposition(); renderCompiledPreview(); };
+      });
+    } else {
+      comp.route = "spatial";
+      $("comp-route-heading").textContent = "MOSS 构图/多人路线（已按实测自动优化）：";
+      $("comp-route-options").innerHTML = `
+        <div class="route-opt active">
+          <div class="row-between">
+            <span style="font-size:12px;font-weight:700;">空间句精准编排（MOSS 专属最优路线）</span>
+            <span class="pill">1× 速度 · 支持 1~11 人</span>
+          </div>
+          <span class="text-xs muted">实测 Qwen3.5-9B 空间句单路直出 10/10 零串色；已自动禁用会导致人物拼合畸形的区域混合模式。成图后同样支持「单人局部重绘」微调。</span>
+        </div>`;
+    }
+  }
+
+  function applyCompPreset(id) {
+    const p = COMP_PRESETS.find((x) => x.id === id);
+    if (!p) return;
+    const comp = state.composition;
+    comp.preset = p.id;
+    const existingPrompts = comp.characters.map((c) => c.prompt || "");
+    if (!existingPrompts[0]) {
+      existingPrompts[0] = state.workflow === "anima" ? state.animaFields.character : state.mossFields.subject;
+    }
+    comp.characters = p.chars.map((template, i) => ({
+      ...template,
+      strength: 1.0,
+      prompt: existingPrompts[i] || "",
+    }));
+    comp.selectedCharIdx = 0;
+    if (p.suggestRatio) {
+      state.width = p.suggestRatio[0];
+      state.height = p.suggestRatio[1];
+      renderResolutionAndHires();
+    }
+    renderComposition();
+    renderPromptComposer();
+    toast(`已套用构图预设：${p.label}`);
+  }
+
+  // -------------------- Anima ControlNet (LLLite) --------------------
+  function renderControlNet() {
+    const cn = state.controlnet;
+    $("cn-toggle").checked = cn.enabled;
+    $("cn-body").classList.toggle("hidden", !cn.enabled);
+    $("btn-add-cn-unit").classList.toggle("hidden", !cn.enabled || cn.units.length >= 2);
+
+    const active = cn.enabled ? cn.units.filter((u) => u.enabled && u.imageName) : [];
+    $("cn-status-badge").textContent = active.length ? active.map((u) => `${u.type.toUpperCase()} ${u.strength.toFixed(2)}`).join(" + ") : (cn.enabled ? "待选参考图" : "未开启");
+    $("cn-status-badge").className = active.length ? "pill pill-accent mono" : "pill";
+    if (!cn.enabled) return;
+
+    $("cn-units-list").innerHTML = cn.units.map((u, idx) => `
+      <div class="sub-box" style="${u.enabled ? "" : "opacity:0.55;"}">
+        <div class="row-between">
+          <label class="row" style="font-size:12px;font-weight:700;cursor:pointer;">
+            <input type="checkbox" data-cn-en="${idx}" ${u.enabled ? "checked" : ""} style="width:15px;height:15px;" />
+            <span>控制单元 #${idx + 1}</span>
+          </label>
+          <div class="row">
+            <button type="button" data-cn-pick="${idx}" class="btn btn-sm btn-secondary">上传参考图</button>
+            ${cn.units.length > 1 ? `<button type="button" data-cn-rm="${idx}" class="btn btn-sm btn-ghost">✕</button>` : ""}
+          </div>
+        </div>
+        ${u.imageName ? `
+          <div class="row" style="align-items:center;gap:10px;">
+            <img src="${u.localPreviewUrl}" style="width:68px;height:86px;object-fit:cover;border-radius:8px;border:1px solid var(--border);" />
+            ${u.preprocessedUrl ? `<span class="muted">→</span><img src="${u.preprocessedUrl}" style="width:68px;height:86px;object-fit:cover;border-radius:8px;border:1px solid var(--border);" />` : ""}
+            <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:5px;">
+              <div class="text-xs mono truncate">${escapeHtml(u.imageName)}</div>
+              <button type="button" data-cn-prep-run="${idx}" class="btn btn-sm btn-ghost" ${u.preprocessor === "none" ? "disabled" : ""}>预览预处理图</button>
+            </div>
+          </div>
+        ` : `<div class="text-xs muted" style="padding:8px;border:1px dashed var(--border);border-radius:8px;text-align:center;">点击右上角「上传参考图」从 iPad 相册选图</div>`}
+        <div class="grid-2">
+          <select data-cn-type="${idx}" style="font-size:12px;padding:7px;">
+            ${CN_MODELS.map((m) => `<option value="${m.id}" ${u.type === m.id ? "selected" : ""}>${m.label}</option>`).join("")}
+          </select>
+          <select data-cn-prep="${idx}" style="font-size:12px;padding:7px;">
+            ${CN_PREPROCESSORS.map((p) => `<option value="${p.id}" ${u.preprocessor === p.id ? "selected" : ""}>${p.label}</option>`).join("")}
+          </select>
+        </div>
+        <div class="row text-xs">
+          <span class="muted" style="width:52px;flex-shrink:0;">强度</span>
+          <input type="range" data-cn-str="${idx}" min="0" max="1.5" step="0.05" value="${u.strength}" />
+          <span class="mono" style="width:36px;text-align:right;">${u.strength.toFixed(2)}</span>
+        </div>
+        <div class="grid-2 text-xs">
+          <div class="row">
+            <span class="muted" style="flex-shrink:0;">介入</span>
+            <input type="range" data-cn-start="${idx}" min="0" max="0.9" step="0.05" value="${u.startPercent}" />
+            <span class="mono">${Math.round(u.startPercent * 100)}%</span>
+          </div>
+          <div class="row">
+            <span class="muted" style="flex-shrink:0;">终止</span>
+            <input type="range" data-cn-end="${idx}" min="0.1" max="1.0" step="0.05" value="${u.endPercent}" />
+            <span class="mono">${Math.round(u.endPercent * 100)}%</span>
+          </div>
+        </div>
+      </div>`).join("");
+
+    document.querySelectorAll("[data-cn-en]").forEach((el) => { el.onchange = () => { cn.units[Number(el.dataset.cnEn)].enabled = el.checked; renderControlNet(); }; });
+    document.querySelectorAll("[data-cn-rm]").forEach((el) => { el.onclick = () => { cn.units.splice(Number(el.dataset.cnRm), 1); renderControlNet(); }; });
+    document.querySelectorAll("[data-cn-pick]").forEach((el) => {
+      el.onclick = () => { cn.uploadingUnitIdx = Number(el.dataset.cnPick); $("cn-file-input").click(); };
+    });
+    document.querySelectorAll("[data-cn-type]").forEach((el) => {
+      el.onchange = () => {
+        const u = cn.units[Number(el.dataset.cnType)];
+        u.type = el.value;
+        const m = CN_MODELS.find((x) => x.id === el.value);
+        if (m) u.preprocessor = m.defaultPrep;
+        u.preprocessedUrl = "";
+        renderControlNet();
+      };
+    });
+    document.querySelectorAll("[data-cn-prep]").forEach((el) => {
+      el.onchange = () => { cn.units[Number(el.dataset.cnPrep)].preprocessor = el.value; renderControlNet(); };
+    });
+    document.querySelectorAll("[data-cn-str]").forEach((el) => {
+      el.oninput = () => { cn.units[Number(el.dataset.cnStr)].strength = Number(el.value); renderControlNet(); };
+    });
+    document.querySelectorAll("[data-cn-start]").forEach((el) => {
+      el.oninput = () => { cn.units[Number(el.dataset.cnStart)].startPercent = Number(el.value); renderControlNet(); };
+    });
+    document.querySelectorAll("[data-cn-end]").forEach((el) => {
+      el.oninput = () => { cn.units[Number(el.dataset.cnEnd)].endPercent = Number(el.value); renderControlNet(); };
+    });
+    document.querySelectorAll("[data-cn-prep-run]").forEach((el) => {
+      el.onclick = async () => {
+        const u = cn.units[Number(el.dataset.cnPrepRun)];
+        if (!u.imageName || u.preprocessor === "none") return;
+        toast("正在调用 ComfyUI 预处理器提取控制图...");
+        try {
+          const res = await api("/api/preprocess", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ imageName: u.imageName, preprocessor: u.preprocessor }),
+          });
+          u.preprocessedUrl = res.previewUrl;
+          renderControlNet();
+          toast("预处理预览图已生成");
+        } catch (e) {
+          toast(`预处理失败：${e.message}`);
+        }
+      };
+    });
+  }
+
+  // -------------------- Resolution, Hires, Sampling, LoRA --------------------
+  function renderResolutionAndHires() {
+    $("width-slider").value = state.width;
+    $("height-slider").value = state.height;
+    $("width-val").textContent = state.width;
+    $("height-val").textContent = state.height;
+    $("mp-badge").textContent = `${state.width} × ${state.height} · ${((state.width * state.height) / 1e6).toFixed(2)} MP`;
+
+    $("ratio-presets").innerHTML = ASPECT_PRESETS.map((p) => {
+      const active = state.width === p.w && state.height === p.h;
+      return `<button type="button" data-rw="${p.w}" data-rh="${p.h}" class="ratio-card ${active ? "active" : ""}">
+        <span class="ratio-rect" style="width:${p.rw}px;height:${p.rh}px;"></span>
+        <span>${p.id}</span>
+      </button>`;
+    }).join("");
+    document.querySelectorAll("[data-rw]").forEach((btn) => {
+      btn.onclick = () => {
+        state.width = Number(btn.dataset.rw);
+        state.height = Number(btn.dataset.rh);
+        renderResolutionAndHires();
+        if (state.composition.enabled) renderComposition();
+      };
+    });
+
+    const h = state.hires;
+    $("hires-toggle").checked = h.enabled;
+    $("hires-body").classList.toggle("hidden", !h.enabled);
+    const outW = Math.round((state.width * h.scale) / 16) * 16;
+    const outH = Math.round((state.height * h.scale) / 16) * 16;
+    const outMp = ((outW * outH) / 1e6).toFixed(2);
+    $("hires-target-badge").textContent = h.enabled ? `→ ${outW} × ${outH} (${h.scale}×)` : "未开启";
+    $("hires-target-badge").className = h.enabled ? "pill pill-accent mono" : "pill mono";
+    document.querySelectorAll(".hscale-btn").forEach((btn) => {
+      const act = Number(btn.dataset.hscale) === h.scale;
+      btn.className = `btn btn-sm hscale-btn mono ${act ? "btn-primary" : "btn-ghost"}`;
+    });
+    $("hires-upscaler").value = h.upscaler;
+    $("hires-denoise-slider").value = h.denoise;
+    $("hires-denoise-val").textContent = h.denoise.toFixed(2);
+    $("hires-steps-slider").value = h.steps;
+    $("hires-steps-val").textContent = h.steps;
+    $("hires-tiled-vae").checked = h.tiledVae;
+    $("hires-vram-warn").textContent = Number(outMp) > 2.6 ? `${outMp} MP · 显存偏高` : `${outMp} MP · 安全`;
+    $("hires-vram-warn").style.color = Number(outMp) > 2.6 ? "var(--warning)" : "var(--muted)";
+  }
+
+  function renderSampling() {
+    $("steps-slider").value = state.steps;
+    $("steps-val").textContent = state.steps;
+    $("cfg-slider").value = state.cfg;
+    $("cfg-val").textContent = Number(state.cfg).toFixed(1);
+    $("sampler-select").value = state.sampler;
+    $("scheduler-select").value = state.scheduler;
+    $("seed-input").value = state.seed;
+    $("last-seed-hint").textContent = `上次: ${state.lastSeed ?? "-"}`;
+  }
+
+  function findLoraMeta(file) {
+    return (state.boot?.loras || []).find((l) => l.file === file) || { file, title: file, min: -2, max: 2, defaultWeight: 0.75 };
+  }
+
+  function renderLoraStack() {
+    const enabledCount = state.loras.filter((l) => l.enabled && Number(l.weight) !== 0).length;
+    $("lora-count-badge").textContent = `${enabledCount} 已启用`;
+    $("sticky-lora-count").textContent = enabledCount;
+    const el = $("lora-stack-list");
+    if (!state.loras.length) {
+      el.innerHTML = `<div class="sub-box text-xs muted" style="text-align:center;">未挂载 LoRA，点右上角「+ 添加 LoRA」选用本机权重</div>`;
+      return;
+    }
+    el.innerHTML = state.loras.map((l, idx) => {
+      const m = findLoraMeta(l.file);
+      const wStr = (l.weight > 0 ? "+" : "") + Number(l.weight).toFixed(2);
+      return `<div class="sub-box" style="${l.enabled ? "" : "opacity:0.5;"}">
+        <div class="row-between">
+          <label class="row" style="min-width:0;cursor:pointer;">
+            <input type="checkbox" data-ltog="${idx}" ${l.enabled ? "checked" : ""} style="width:16px;height:16px;flex-shrink:0;" />
+            <div style="min-width:0;">
+              <div class="text-xs truncate" style="font-weight:700;">${escapeHtml(m.title)}</div>
+              <div class="text-xs mono muted truncate">${escapeHtml(l.file)}</div>
+            </div>
+          </label>
+          <button type="button" data-lrm="${idx}" class="btn btn-sm btn-ghost">✕</button>
+        </div>
+        <div class="row">
+          <button type="button" data-lnudge="${idx}" data-d="-0.05" class="btn btn-sm btn-secondary">−</button>
+          <input type="range" data-lsl="${idx}" min="${m.min}" max="${m.max}" step="0.05" value="${l.weight}" />
+          <button type="button" data-lnudge="${idx}" data-d="0.05" class="btn btn-sm btn-secondary">+</button>
+          <span class="mono text-xs" style="min-width:46px;text-align:right;font-weight:700;${l.weight < 0 ? "color:var(--warning);" : ""}">${wStr}</span>
+        </div>
+      </div>`;
+    }).join("");
+
+    document.querySelectorAll("[data-ltog]").forEach((cb) => {
+      cb.onchange = () => { state.loras[Number(cb.dataset.ltog)].enabled = cb.checked; renderLoraStack(); };
+    });
+    document.querySelectorAll("[data-lrm]").forEach((btn) => {
+      btn.onclick = () => { state.loras.splice(Number(btn.dataset.lrm), 1); renderLoraStack(); };
+    });
+    document.querySelectorAll("[data-lsl]").forEach((sl) => {
+      sl.oninput = () => { state.loras[Number(sl.dataset.lsl)].weight = Number(sl.value); renderLoraStack(); };
+    });
+    document.querySelectorAll("[data-lnudge]").forEach((btn) => {
+      btn.onclick = () => {
+        const i = Number(btn.dataset.lnudge);
+        const m = findLoraMeta(state.loras[i].file);
+        state.loras[i].weight = Math.max(m.min, Math.min(m.max, +(Number(state.loras[i].weight) + Number(btn.dataset.d)).toFixed(2)));
+        renderLoraStack();
+      };
+    });
+  }
+
+  // -------------------- Output Stage & History --------------------
+  function renderStage() {
+    $("mtab-count").textContent = state.history.length;
+    $("history-count-label").textContent = `${state.history.length} 张`;
+
+    const cur = state.history.find((h) => h.id === state.activeHistoryId) || state.history[0];
+    if (!cur) {
+      $("meta-panel").classList.add("hidden");
+      $("btn-download-img").classList.add("hidden");
+      $("history-strip").innerHTML = `<div class="text-xs muted">暂无出图记录</div>`;
+      return;
+    }
+
+    if (!state.isGenerating && cur.image?.url) {
+      $("live-badge").classList.add("hidden");
+      $("stage-mode-badge").textContent = "成图预览";
+      $("stage-img").src = cur.image.url;
+      $("stage-img").classList.remove("hidden");
+      $("stage-placeholder").classList.add("hidden");
+      const dl = $("btn-download-img");
+      dl.href = `${cur.image.url}&download=1`;
+      dl.download = cur.image.filename || "forgepad.png";
+      dl.classList.remove("hidden");
+    }
+
+    $("stage-dim-badge").textContent = `${cur.outW} × ${cur.outH}${cur.hiresEnabled ? ` (Hires ${cur.hiresScale}×)` : ""}`;
+    $("stage-time-badge").textContent = cur.elapsed ? `耗时 ${cur.elapsed}` : "";
+
+    $("meta-panel").classList.remove("hidden");
+    const badges = [
+      cur.workflow.toUpperCase(),
+      cur.model.replace(".safetensors", ""),
+      `${cur.width}×${cur.height}${cur.hiresEnabled ? `→${cur.outW}×${cur.outH}` : ""}`,
+      `Steps ${cur.steps}`,
+      `CFG ${Number(cur.cfg).toFixed(1)}`,
+      `${cur.sampler}/${cur.scheduler}`,
+      `Seed ${cur.seed}`,
+    ];
+    if (cur.controlnet?.length) badges.push(`CN: ${cur.controlnet.join("+")}`);
+    $("meta-badges").innerHTML = badges.map((b) => `<span class="pill">${escapeHtml(b)}</span>`).join("");
+    $("meta-prompt").textContent = `Prompt: ${cur.prompt}`;
+    const lStr = (cur.loras || []).map((l) => `${l.file.replace(".safetensors", "")}(${Number(l.weight).toFixed(2)})`).join(" · ");
+    $("meta-loras").textContent = `LoRAs: ${lStr || "无"}`;
+
+    $("history-strip").innerHTML = state.history.map((h) => `
+      <button type="button" data-hid="${h.id}" class="hist-thumb ${h.id === cur.id ? "active" : ""}">
+        <img src="${h.image?.url || ""}" loading="lazy" alt="" />
+        <div class="text-xs mono truncate" style="margin-top:4px;">${h.workflow.toUpperCase()}${h.hiresEnabled ? "·HD" : ""}</div>
+        <div class="text-xs mono muted truncate">#${String(h.seed).slice(-5)}</div>
+      </button>`).join("");
+    document.querySelectorAll("[data-hid]").forEach((btn) => {
+      btn.onclick = () => { state.activeHistoryId = btn.dataset.hid; renderStage(); };
+    });
+  }
+
+  function setGenerating(flag) {
+    state.isGenerating = flag;
+    $("btn-generate").disabled = flag;
+    $("btn-generate").textContent = flag ? "抽卡推理中..." : "生成 1 张图像";
+    $("btn-generate-sticky").disabled = flag;
+    $("btn-generate-sticky").textContent = flag ? "推理中..." : "生成 1 张图像";
+    $("btn-interrupt").classList.toggle("hidden", !flag);
+    $("progress-box").classList.toggle("hidden", !flag);
+    if (!flag) {
+      $("progress-bar").style.width = "0%";
+      $("live-badge").classList.add("hidden");
+    }
+    updateStatus("connected");
+  }
+
+  async function runGenerate() {
+    if (state.isGenerating) return;
+    if (window.innerWidth <= 600) switchMobileTab("result");
+
+    const payload = {
+      clientId: CLIENT_ID,
+      workflow: state.workflow,
+      promptMode: state.promptMode,
+      animaCheckpoint: state.animaCheckpoint,
+      mossTurbo: state.mossTurbo,
+      fields: getFields(),
+      rawPrompt: state.rawPrompt,
+      negative: state.neg,
+      width: state.width,
+      height: state.height,
+      steps: state.steps,
+      cfg: state.cfg,
+      sampler: state.sampler,
+      scheduler: state.scheduler,
+      seed: state.seed,
+      loras: state.loras,
+      hires: state.hires,
+      controlnet: state.controlnet,
+      composition: state.composition,
+    };
+
+    setGenerating(true);
+    $("progress-phase").textContent = "已提交至 ComfyUI，等待采样...";
+    $("progress-step-text").textContent = "0%";
+    try {
+      const res = await api("/api/generate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      state.activePromptId = res.promptId;
+      state.lastSeed = res.meta.seed;
+      renderSampling();
+      // Fallback poller in case WebSocket drops briefly on iPad Safari backgrounding
+      pollCompletionFallback(res.promptId);
+    } catch (e) {
+      setGenerating(false);
+      toast(`提交失败：${e.message}`);
+    }
+  }
+
+  function pollCompletionFallback(pid) {
+    const iv = setInterval(async () => {
+      if (state.activePromptId !== pid) { clearInterval(iv); return; }
+      try {
+        const res = await api(`/api/history/${pid}`);
+        if (res.ready) {
+          clearInterval(iv);
+          await finalizePrompt(pid);
+        }
+      } catch { /* ignore */ }
+    }, 3000);
+  }
+
+  // -------------------- Storefront A: Anima Tag Market --------------------
+  async function openStorefront() {
+    state.activeView = "shop";
+    renderViewSwitch();
+    if (state.workflow === "anima") {
+      if (!state.tagLoaded) {
+        try {
+          const data = await api("/api/tags/categories");
+          state.tagCategories = data.categories || [];
+          state.tagLoaded = true;
+          if (state.tagCategories.length) state.tagAisle = state.tagCategories[0].id;
+        } catch (e) {
+          toast(`加载标签库失败：${e.message}`);
+        }
+      }
+      renderAnimaTagShop();
+    } else {
+      await loadMossCatalogIfNeeded();
+      renderMossCharShop();
+    }
+  }
+
+  function getAnimaTagTargetList(slotKey) {
+    if (slotKey === "neg") return state.neg;
+    if (slotKey.startsWith("char_")) {
+      const idx = Number(slotKey.split("_")[1]);
+      return state.composition.characters[idx]?.prompt || "";
+    }
+    return state.animaFields[slotKey] || "";
+  }
+
+  function setAnimaTagTargetList(slotKey, val) {
+    if (slotKey === "neg") {
+      state.neg = val;
+      state.negOpen = true;
+    } else if (slotKey.startsWith("char_")) {
+      const idx = Number(slotKey.split("_")[1]);
+      if (state.composition.characters[idx]) {
+        state.composition.characters[idx].prompt = val;
+      }
+    } else {
+      state.animaFields[slotKey] = val;
+      state.promptMode = "structured";
+    }
+    renderPromptComposer();
+    if (state.composition.enabled) renderComposition();
+  }
+
+  function formatAnimaTag(en) {
+    return state.tagConvertSpaces ? en.replace(/_/g, " ") : en;
+  }
+
+  function getAllSelectedAnimaTagsSet() {
+    const s = new Set();
+    Object.values(state.animaFields).forEach((v) => v.split(",").map((x) => x.trim().toLowerCase()).filter(Boolean).forEach((x) => s.add(x)));
+    state.neg.split(",").map((x) => x.trim().toLowerCase()).filter(Boolean).forEach((x) => s.add(x));
+    state.composition.characters.forEach((c) => (c.prompt || "").split(",").map((x) => x.trim().toLowerCase()).filter(Boolean).forEach((x) => s.add(x)));
+    return s;
+  }
+
+  function toggleAnimaShopTag(en, routeFallback) {
+    const slot = state.tagRouting === "auto" ? (routeFallback || "character") : state.tagRouting;
+    const tag = formatAnimaTag(en);
+    const cur = getAnimaTagTargetList(slot);
+    const arr = cur.split(",").map((x) => x.trim()).filter(Boolean);
+    const idx = arr.findIndex((x) => x.toLowerCase() === tag.toLowerCase());
+    if (idx >= 0) {
+      arr.splice(idx, 1);
+      toast(`已移除：${tag}`);
+    } else {
+      arr.push(tag);
+      toast(`已加入：${tag}`);
+    }
+    setAnimaTagTargetList(slot, arr.join(", "));
+    renderAnimaTagShop();
+  }
+
+  function renderAnimaTagShop() {
+    const slotOptions = [
+      ["auto", "智能归栏"],
+      ["quality", "1. 画质人数"],
+      ["character", "2. 角色外观"],
+      ["scene", "3. 动作场景"],
+      ["style", "4. 画风补充"],
+      ...(state.composition.enabled ? state.composition.characters.map((_, i) => [`char_${i}`, `角色 ${CHAR_LETTERS[i]}`]) : []),
+      ["neg", "负向词"],
+    ];
+    $("tag-routing-pills").innerHTML = slotOptions.map(([k, lbl]) => `
+      <button type="button" data-troute="${k}" class="btn btn-sm ${state.tagRouting === k ? "btn-primary" : "btn-ghost"}">${lbl}</button>
+    `).join("");
+    document.querySelectorAll("[data-troute]").forEach((btn) => {
+      btn.onclick = () => { state.tagRouting = btn.dataset.troute; renderAnimaTagShop(); };
+    });
+
+    // Sidebar 11 categories + favorites
+    const sideItems = [
+      { id: "favorites", name: "★ 我的收藏", totalTags: state.favoriteTags.length },
+      ...state.tagCategories,
+    ];
+    $("tag-shop-sidebar").innerHTML = sideItems.map((c) => `
+      <button type="button" data-taisle="${c.id}" class="aisle-btn ${!state.tagSearch && state.tagAisle === c.id ? "active" : ""}">
+        <span class="truncate">${escapeHtml(c.name)}</span>
+        <span class="mono" style="opacity:0.75;">${c.totalTags}</span>
+      </button>`).join("");
+    document.querySelectorAll("[data-taisle]").forEach((btn) => {
+      btn.onclick = () => {
+        state.tagAisle = btn.dataset.taisle;
+        state.tagSubcat = "all";
+        state.tagSearch = "";
+        $("tag-search-input").value = "";
+        renderAnimaTagShop();
+      };
+    });
+
+    const selectedSet = getAllSelectedAnimaTagsSet();
+    let shelves = [];
+    if (state.tagSearch.trim()) {
+      $("tag-aisle-title").textContent = `全库检索：“${state.tagSearch.trim()}”`;
+      $("tag-aisle-sub").textContent = `已从本机 11 类中文词表 + 188,402 条 Danbooru 2025 匹配 ${state.tagSearchHits.length} 项`;
+      $("tag-subcat-pills").innerHTML = "";
+      shelves = [{ name: "检索结果", tags: state.tagSearchHits }];
+    } else if (state.tagAisle === "favorites") {
+      $("tag-aisle-title").textContent = "★ 我的常逛收藏夹";
+      $("tag-aisle-sub").textContent = "跨设备持久化保存的高频标签";
+      $("tag-subcat-pills").innerHTML = "";
+      const favItems = state.favoriteTags.map((en) => ({ en, zh: en.replace(/_/g, " "), count: "★", route: "character" }));
+      // Enrich zh from loaded categories
+      state.tagCategories.forEach((c) => c.subcats.forEach((s) => s.tags.forEach((t) => {
+        const hit = favItems.find((f) => f.en === t.en);
+        if (hit) { hit.zh = t.zh; hit.route = t.route; hit.count = t.count; }
+      })));
+      shelves = [{ name: `已收藏 (${favItems.length})`, tags: favItems }];
+    } else {
+      const cat = state.tagCategories.find((c) => c.id === state.tagAisle) || state.tagCategories[0];
+      if (cat) {
+        $("tag-aisle-title").textContent = `${cat.name}专区`;
+        $("tag-aisle-sub").textContent = `共 ${cat.subcats.length} 个二级货架 · ${cat.totalTags} 个精选双语标签`;
+        $("tag-aisle-route-badge").textContent = state.tagRouting === "auto" ? `智能归栏 → ${cat.route}` : `写入 → ${state.tagRouting}`;
+        const pills = [{ id: "all", name: "全部货架" }, ...cat.subcats];
+        $("tag-subcat-pills").innerHTML = pills.map((p) => `
+          <button type="button" data-tsub="${p.id}" class="btn btn-sm ${state.tagSubcat === p.id ? "btn-primary" : "btn-ghost"}" style="flex-shrink:0;">${escapeHtml(p.name)}</button>
+        `).join("");
+        document.querySelectorAll("[data-tsub]").forEach((btn) => {
+          btn.onclick = () => { state.tagSubcat = btn.dataset.tsub; renderAnimaTagShop(); };
+        });
+        const vis = state.tagSubcat === "all" ? cat.subcats : cat.subcats.filter((s) => s.id === state.tagSubcat);
+        shelves = vis.map((s) => ({ name: s.name, tags: s.tags }));
+      }
+    }
+
+    $("tag-shelves").innerHTML = shelves.map((sh) => `
+      <div style="display:flex;flex-direction:column;gap:8px;">
+        <div class="row-between" style="border-bottom:1px solid var(--border-soft);padding-bottom:4px;">
+          <span class="card-title">${escapeHtml(sh.name)}</span>
+          <span class="text-xs mono muted">${sh.tags.length} 项</span>
+        </div>
+        <div class="tag-grid">
+          ${sh.tags.slice(0, 120).map((t) => {
+            const disp = formatAnimaTag(t.en);
+            const picked = selectedSet.has(disp.toLowerCase());
+            const starred = state.favoriteTags.includes(t.en);
+            return `<div class="tag-card ${picked ? "picked" : ""}">
+              <button type="button" data-tpick="${escapeAttr(t.en)}" data-tfb="${t.route || "character"}" style="text-align:left;padding-right:24px;">
+                <div class="text-xs truncate" style="font-weight:700;">${escapeHtml(t.zh)}</div>
+                <div class="text-xs mono truncate" style="opacity:0.82;margin-top:2px;">${escapeHtml(disp)}</div>
+              </button>
+              <button type="button" data-tstar="${escapeAttr(t.en)}" class="star-btn ${starred ? "starred" : ""}">${starred ? "★" : "☆"}</button>
+              <div class="row-between text-xs" style="opacity:0.72;">
+                <span class="mono">${escapeHtml(t.count || "")}</span>
+                <span>${picked ? "✓ 已选" : "+ 加入"}</span>
+              </div>
+            </div>`;
+          }).join("")}
+        </div>
+      </div>`).join("");
+
+    document.querySelectorAll("[data-tpick]").forEach((btn) => {
+      btn.onclick = () => toggleAnimaShopTag(btn.dataset.tpick, btn.dataset.tfb);
+    });
+    document.querySelectorAll("[data-tstar]").forEach((btn) => {
+      btn.onclick = async (e) => {
+        e.stopPropagation();
+        const en = btn.dataset.tstar;
+        const i = state.favoriteTags.indexOf(en);
+        if (i >= 0) state.favoriteTags.splice(i, 1);
+        else state.favoriteTags.unshift(en);
+        renderAnimaTagShop();
+        await api("/api/tags/favorites", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ favorites: state.favoriteTags }),
+        }).catch(() => {});
+      };
+    });
+
+    // Bottom Cart
+    const allChips = [];
+    ["quality", "character", "scene", "style"].forEach((k) => {
+      (state.animaFields[k] || "").split(",").map((x) => x.trim()).filter(Boolean).forEach((t) => allChips.push([k, t]));
+    });
+    $("tag-cart-summary").textContent = `正向已选 ${allChips.length} 个标签 · 负向 ${state.neg.split(",").filter((x) => x.trim()).length} 个`;
+    $("tag-cart-chips").innerHTML = allChips.map(([slot, t]) => `
+      <button type="button" data-crm-slot="${slot}" data-crm-tag="${escapeAttr(t)}" class="btn btn-sm btn-ghost mono" style="flex-shrink:0;">
+        ${escapeHtml(t)} ×
+      </button>`).join("");
+    document.querySelectorAll("[data-crm-slot]").forEach((btn) => {
+      btn.onclick = () => {
+        const s = btn.dataset.crmSlot;
+        const tag = btn.dataset.crmTag;
+        const next = (state.animaFields[s] || "").split(",").map((x) => x.trim()).filter((x) => x && x !== tag).join(", ");
+        state.animaFields[s] = next;
+        renderPromptComposer();
+        renderAnimaTagShop();
+      };
+    });
+  }
+
+  // -------------------- Storefront B: MOSS Character Catalog (34,249) --------------------
+  async function loadMossCatalogIfNeeded() {
+    if (!state.mossSummary) {
+      try {
+        state.mossSummary = await api("/api/moss-catalog/summary");
+        $("moss-char-gender").innerHTML = `<option value="all">全部性别</option>` + (state.mossSummary.genders || []).map((g) => `<option value="${escapeAttr(g)}">${escapeHtml(g)}</option>`).join("");
+        $("moss-char-hair").innerHTML = `<option value="all">全部发色</option>` + (state.mossSummary.hairColors || []).map((h) => `<option value="${escapeAttr(h)}">${escapeHtml(h)}</option>`).join("");
+        $("moss-catalog-total-badge").textContent = `角色 ${state.mossSummary.totalCharacters.toLocaleString()} · 画风 ${state.mossSummary.totalStyles}`;
+      } catch (e) {
+        toast(`加载 MOSS 角色库失败：${e.message}`);
+        return;
+      }
+    }
+    await fetchMossBrowsePage();
+  }
+
+  async function fetchMossBrowsePage() {
+    const qs = new URLSearchParams({
+      page: String(state.mossPage),
+      limit: "48",
+      q: state.mossSearch.trim(),
+      gender: state.mossGender,
+      hair: state.mossHair,
+      kind: state.mossAisle === "styles" ? "style" : (state.mossAisle === "favorites" ? "all" : "character"),
+      copyright: (state.mossAisle !== "all" && state.mossAisle !== "favorites" && state.mossAisle !== "styles") ? state.mossAisle : "all",
+      favoritesOnly: state.mossAisle === "favorites" ? "1" : "0",
+    });
+    try {
+      const res = await api(`/api/moss-catalog/browse?${qs.toString()}`);
+      state.mossTotal = res.total || 0;
+      state.mossItems = res.items || [];
+      renderMossCharShop();
+    } catch (e) {
+      toast(`检索失败：${e.message}`);
+    }
+  }
+
+  function renderMossCharShop() {
+    const targetOpts = [
+      ["add_comp", "新增为多人构图角色 (推荐)"],
+      ["subject", "替换单人主体栏"],
+      ["replace_selected", `替换当前构图角色 ${CHAR_LETTERS[state.composition.selectedCharIdx] || "A"}`],
+    ];
+    $("moss-target-pills").innerHTML = targetOpts.map(([k, lbl]) => `
+      <button type="button" data-mtgt="${k}" class="btn btn-sm ${state.mossTarget === k ? "btn-primary" : "btn-ghost"}">${lbl}</button>
+    `).join("");
+    document.querySelectorAll("[data-mtgt]").forEach((btn) => {
+      btn.onclick = () => { state.mossTarget = btn.dataset.mtgt; renderMossCharShop(); };
+    });
+
+    const series = state.mossSummary?.topSeries || [];
+    const side = [
+      { id: "favorites", name: "★ 我的收藏", count: state.mossFavorites.length },
+      { id: "all", name: "全部热门角色", count: state.mossSummary?.totalCharacters || 0 },
+      { id: "styles", name: "MOSS 内置画风", count: state.mossSummary?.totalStyles || 0 },
+      ...series.map((s) => ({ id: s.name, name: s.name, count: s.count })),
+    ];
+    $("moss-shop-sidebar").innerHTML = side.map((s) => `
+      <button type="button" data-maisle="${escapeAttr(s.id)}" class="aisle-btn ${state.mossAisle === s.id ? "active" : ""}">
+        <span class="truncate">${escapeHtml(s.name)}</span>
+        <span class="mono" style="opacity:0.75;">${s.count}</span>
+      </button>`).join("");
+    document.querySelectorAll("[data-maisle]").forEach((btn) => {
+      btn.onclick = () => {
+        state.mossAisle = btn.dataset.maisle;
+        state.mossPage = 1;
+        fetchMossBrowsePage();
+      };
+    });
+
+    const maxPage = Math.max(1, Math.ceil(state.mossTotal / 48));
+    $("moss-aisle-title").textContent = state.mossSearch.trim()
+      ? `检索：“${state.mossSearch.trim()}” (${state.mossTotal.toLocaleString()} 条)`
+      : `${state.mossAisle === "all" ? "全部热门角色" : state.mossAisle === "favorites" ? "★ 我的收藏角色" : state.mossAisle === "styles" ? "MOSS 已知画风" : state.mossAisle} (${state.mossTotal.toLocaleString()} 条)`;
+    $("moss-page-info").textContent = `${state.mossPage} / ${maxPage}`;
+    $("moss-page-prev").disabled = state.mossPage <= 1;
+    $("moss-page-next").disabled = state.mossPage >= maxPage;
+
+    $("moss-char-grid").innerHTML = state.mossItems.length ? state.mossItems.map((it) => {
+      const starred = state.mossFavorites.includes(it.id);
+      const thumbSrc = it.thumb ? `/api/moss-catalog/thumb?path=${encodeURIComponent(it.thumb)}` : "";
+      const traits = [...(it.hair || []), ...(it.eyes || [])].slice(0, 3).join(" · ");
+      return `<div class="char-card">
+        <div class="char-thumb-box">
+          ${thumbSrc ? `<img src="${thumbSrc}" loading="lazy" alt="${escapeAttr(it.name)}" onerror="this.style.display='none'" />` : `<span class="text-xs muted">无缩略图</span>`}
+          <button type="button" data-mstar="${escapeAttr(it.id)}" class="star-btn ${starred ? "starred" : ""}" style="background:rgba(0,0,0,0.52);color:${starred ? "var(--warning)" : "#fff"};">${starred ? "★" : "☆"}</button>
+        </div>
+        <div class="char-card-body">
+          <div style="font-weight:700;font-size:13px;" class="truncate">${escapeHtml(it.name)}</div>
+          <div class="text-xs muted truncate">${escapeHtml(it.copyright)}</div>
+          ${traits ? `<div class="text-xs muted truncate">${escapeHtml(traits)}</div>` : ""}
+          <div class="row-between" style="margin-top:auto;padding-top:6px;">
+            <span class="text-xs mono muted">${it.sourceCount ? `${(it.sourceCount / 1000).toFixed(1)}k` : it.kind}</span>
+            <button type="button" data-madd="${escapeAttr(it.id)}" class="btn btn-sm btn-primary">+ 加入</button>
+          </div>
+        </div>
+      </div>`;
+    }).join("") : `<div class="muted text-sm" style="grid-column:1/-1;text-align:center;padding:36px;">没有找到匹配的角色或画风</div>`;
+
+    document.querySelectorAll("[data-madd]").forEach((btn) => {
+      btn.onclick = () => {
+        const it = state.mossItems.find((x) => x.id === btn.dataset.madd);
+        if (!it) return;
+        const text = it.copyPrompt || `${it.name} from ${it.copyright}`;
+        if (it.kind === "style") {
+          state.mossFields.style = state.mossFields.style ? `${state.mossFields.style}, ${text}` : text;
+          renderPromptComposer();
+          toast(`已将画风「${it.name}」加入 MOSS 画风栏`);
+          return;
+        }
+        if (state.mossTarget === "subject") {
+          state.mossFields.subject = text;
+          state.composition.enabled = false;
+          renderPromptComposer();
+          renderComposition();
+          toast(`已将「${it.name}」写入 MOSS 主体栏`);
+        } else if (state.mossTarget === "replace_selected") {
+          state.composition.enabled = true;
+          const idx = state.composition.selectedCharIdx;
+          if (!state.composition.characters[idx]) {
+            state.composition.characters.push({ x: 0.5, y: 0.5, w: 0.4, h: 1.0, scale: "medium", strength: 1.0, prompt: text });
+          } else {
+            state.composition.characters[idx].prompt = text;
+          }
+          renderComposition();
+          renderPromptComposer();
+          toast(`已替换角色 ${CHAR_LETTERS[idx]} 为「${it.name}」`);
+        } else {
+          // add_comp: seamlessly distribute characters across the 5x5 grid!
+          state.composition.enabled = true;
+          const chars = state.composition.characters;
+          if (chars.length === 1 && !chars[0].prompt.trim()) {
+            chars[0].prompt = text;
+            state.composition.selectedCharIdx = 0;
+          } else if (chars.length < 11) {
+            chars.push({ x: 0.5, y: 0.52, w: 0.35, h: 1.0, scale: "medium", strength: 1.0, prompt: text });
+            // Auto-space characters cleanly left-to-right
+            const n = chars.length;
+            chars.forEach((c, i) => { c.x = +((i + 1) / (n + 1)).toFixed(2); });
+            state.composition.selectedCharIdx = n - 1;
+          } else {
+            toast("最多支持 11 位角色");
+            return;
+          }
+          renderComposition();
+          renderPromptComposer();
+          toast(`已添加「${it.name}」为角色 ${CHAR_LETTERS[state.composition.selectedCharIdx]}（共 ${chars.length} 人）`);
+        }
+      };
+    });
+
+    document.querySelectorAll("[data-mstar]").forEach((btn) => {
+      btn.onclick = async (e) => {
+        e.stopPropagation();
+        const id = btn.dataset.mstar;
+        const i = state.mossFavorites.indexOf(id);
+        if (i >= 0) state.mossFavorites.splice(i, 1);
+        else state.mossFavorites.unshift(id);
+        renderMossCharShop();
+        await api("/api/moss-catalog/favorites", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ favorites: state.mossFavorites }),
+        }).catch(() => {});
+      };
+    });
+  }
+
+  // -------------------- Modals: LoRA Picker, Presets, Repaint --------------------
+  function renderLoraModal() {
+    const cats = [
+      ["recommended", state.workflow === "moss" ? "MOSS 推荐" : "Anima 推荐"],
+      ["character", "角色"],
+      ["style", "画风"],
+      ["slider", "滑块"],
+      ["all", "全部本地"],
+    ];
+    $("lora-filter-tabs").innerHTML = cats.map(([k, lbl]) => `
+      <button type="button" data-lcat="${k}" class="btn btn-sm ${state.loraCat === k ? "btn-primary" : "btn-ghost"}">${lbl}</button>
+    `).join("");
+    document.querySelectorAll("[data-lcat]").forEach((btn) => {
+      btn.onclick = () => { state.loraCat = btn.dataset.lcat; renderLoraModal(); };
+    });
+
+    const q = state.loraSearch.trim().toLowerCase();
+    const list = (state.boot?.loras || []).filter((l) => {
+      if (state.loraCat === "recommended" && l.family !== state.workflow) return false;
+      if (["character", "style", "slider"].includes(state.loraCat) && (l.category !== state.loraCat || l.family !== state.workflow)) return false;
+      if (q && !(l.title.toLowerCase().includes(q) || l.file.toLowerCase().includes(q) || (l.note || "").toLowerCase().includes(q))) return false;
+      return true;
+    });
+
+    const mounted = new Set(state.loras.map((x) => x.file));
+    $("lora-catalog-grid").innerHTML = list.map((l) => {
+      const isM = mounted.has(l.file);
+      return `<div class="lora-card">
+        ${l.previewUrl ? `<img src="${l.previewUrl}" class="lora-thumb" loading="lazy" alt="" />` : ""}
+        <div style="padding:10px;display:flex;flex-direction:column;gap:6px;flex:1;">
+          <div class="row-between">
+            <span class="text-sm truncate" style="font-weight:700;">${escapeHtml(l.title)}</span>
+            <span class="pill mono">${l.family.toUpperCase()}</span>
+          </div>
+          <div class="text-xs mono muted truncate">${escapeHtml(l.file)}</div>
+          ${l.note ? `<div class="text-xs muted">${escapeHtml(l.note)}</div>` : ""}
+          ${l.triggers?.length ? `<div class="row-wrap">${l.triggers.map((t) => `<button type="button" data-ltrig="${escapeAttr(t)}" class="btn btn-sm btn-ghost" style="color:var(--link);">+ ${escapeHtml(t)}</button>`).join("")}</div>` : ""}
+          <div class="row-between" style="margin-top:auto;padding-top:6px;">
+            <span class="text-xs mono muted">推荐 ${l.defaultWeight > 0 ? "+" : ""}${l.defaultWeight}</span>
+            <button type="button" data-lmount="${escapeAttr(l.file)}" class="btn btn-sm ${isM ? "btn-secondary" : "btn-primary"}">${isM ? "已挂载 (移除)" : "+ 挂载"}</button>
+          </div>
+        </div>
+      </div>`;
+    }).join("") || `<div class="muted text-xs" style="grid-column:1/-1;text-align:center;padding:24px;">无匹配 LoRA</div>`;
+
+    document.querySelectorAll("[data-lmount]").forEach((btn) => {
+      btn.onclick = () => {
+        const f = btn.dataset.lmount;
+        const i = state.loras.findIndex((x) => x.file === f);
+        if (i >= 0) state.loras.splice(i, 1);
+        else {
+          const m = findLoraMeta(f);
+          state.loras.push({ file: f, weight: m.defaultWeight, enabled: true });
+        }
+        renderLoraStack();
+        renderLoraModal();
+      };
+    });
+    document.querySelectorAll("[data-ltrig]").forEach((btn) => {
+      btn.onclick = () => {
+        const t = btn.dataset.ltrig;
+        const key = state.workflow === "anima" ? "character" : "subject";
+        const obj = getFields();
+        obj[key] = obj[key].trim() ? `${obj[key].trim()}, ${t}` : t;
+        renderPromptComposer();
+        toast(`触发词已加入角色栏：${t}`);
+      };
+    });
+  }
+
+  function renderPresetsModal() {
+    const typeLbl = { full: "完整套组", character: "角色卡", style: "画风+LoRA" };
+    $("presets-list-body").innerHTML = state.presets.length ? state.presets.map((p) => `
+      <div class="sub-box">
+        <div class="row-between">
+          <div style="min-width:0;">
+            <div class="row" style="flex-wrap:wrap;">
+              <span style="font-weight:700;">${escapeHtml(p.name)}</span>
+              <span class="pill mono">${p.workflow.toUpperCase()}</span>
+              <span class="pill">${typeLbl[p.type] || p.type}</span>
+            </div>
+            <div class="text-xs muted" style="margin-top:4px;">${escapeHtml(p.summary || "")}</div>
+          </div>
+          <div class="row" style="flex-shrink:0;">
+            <button type="button" data-papply="${p.id}" class="btn btn-sm btn-primary">应用</button>
+            <button type="button" data-pdel="${p.id}" class="btn btn-sm btn-ghost">删</button>
+          </div>
+        </div>
+      </div>`).join("") : `<div class="muted text-xs" style="text-align:center;padding:28px;">还没有保存过预设，点右下角「+ 保存当前配置」开始收藏！</div>`;
+
+    document.querySelectorAll("[data-papply]").forEach((btn) => {
+      btn.onclick = () => {
+        const p = state.presets.find((x) => x.id === btn.dataset.papply);
+        if (!p) return;
+        const d = p.data || {};
+        state.workflow = p.workflow || state.workflow;
+        if (d.animaCheckpoint) state.animaCheckpoint = d.animaCheckpoint;
+        if (d.mossPreset) state.mossPreset = d.mossPreset;
+        if (d.animaFields) Object.assign(state.animaFields, d.animaFields);
+        if (d.mossFields) Object.assign(state.mossFields, d.mossFields);
+        if (d.neg !== undefined) { state.neg = d.neg; state.negOpen = Boolean(d.neg); }
+        if (d.width) state.width = d.width;
+        if (d.height) state.height = d.height;
+        if (d.steps) state.steps = d.steps;
+        if (d.cfg) state.cfg = d.cfg;
+        if (d.sampler) state.sampler = d.sampler;
+        if (d.scheduler) state.scheduler = d.scheduler;
+        if (d.hires) state.hires = JSON.parse(JSON.stringify(d.hires));
+        if (d.composition) state.composition = JSON.parse(JSON.stringify(d.composition));
+        if (d.loras) {
+          if (p.type === "character") {
+            d.loras.forEach((cl) => {
+              const ex = state.loras.find((x) => x.file === cl.file);
+              if (ex) { ex.weight = cl.weight; ex.enabled = true; }
+              else state.loras.unshift(JSON.parse(JSON.stringify(cl)));
+            });
+          } else {
+            state.loras = JSON.parse(JSON.stringify(d.loras));
+          }
+        }
+        $("presets-modal").classList.add("hidden");
+        syncAll();
+        toast(`已应用预设：${p.name}`);
+      };
+    });
+
+    document.querySelectorAll("[data-pdel]").forEach((btn) => {
+      btn.onclick = async () => {
+        const res = await api(`/api/presets/${btn.dataset.pdel}`, { method: "DELETE" });
+        state.presets = res.presets || [];
+        renderPresetsModal();
+        renderWorkflowHeader();
+        toast("已删除预设");
+      };
+    });
+  }
+
+  function renderSavePresetModal() {
+    document.querySelectorAll(".ptype-btn").forEach((btn) => {
+      const act = btn.dataset.ptype === state.newPresetType;
+      btn.className = `btn ptype-btn ${act ? "btn-primary" : "btn-ghost"}`;
+    });
+    const desc = {
+      full: `保存当前 ${state.workflow.toUpperCase()} 全部分栏提示词、构图站位、分辨率、高清修复、采样参数与 LoRA 栈。`,
+      character: "仅保存角色外观栏、负向词与当前已启用 LoRA；套用时不覆盖场景与画风。",
+      style: "仅保存画风栏与当前已启用的 LoRA 权重组合。",
+    };
+    $("save-preset-summary").textContent = desc[state.newPresetType];
+  }
+
+  function openRepaintModal() {
+    const cur = state.history.find((h) => h.id === state.activeHistoryId) || state.history[0];
+    if (!cur?.image?.filename) { toast("请先生成一张图后再使用局部重绘"); return; }
+    const isAnima = cur.workflow === "anima";
+    $("repaint-engine-note").textContent = isAnima
+      ? "Anima 自动调用本机 anima-lllite-inpainting-v2（非选区 100% 像素锁定不变，支持挂独立角色 LoRA）"
+      : "MOSS 使用 SetLatentNoiseMask 羽化局部重绘（微调配饰/表情 0.55–0.65，大换装/发色 0.80–0.90）";
+    $("repaint-denoise-row").classList.toggle("hidden", isAnima);
+    $("repaint-denoise-slider").value = state.repaintDenoise;
+    $("repaint-denoise-val").textContent = state.repaintDenoise.toFixed(2);
+
+    const loraSel = $("repaint-extra-lora");
+    const matching = (state.boot?.loras || []).filter((l) => l.family === cur.workflow || l.family === "other");
+    loraSel.innerHTML = `<option value="">不额外叠加 LoRA（沿用当前 LoRA）</option>` +
+      matching.map((l) => `<option value="${escapeAttr(l.file)}">${escapeHtml(l.title)} (${escapeHtml(l.file)})</option>`).join("");
+
+    // Default prompt suggestion
+    const cIdx = state.repaintBoxKey === "right" ? 1 : 0;
+    const chPrompt = state.composition.characters[cIdx]?.prompt || cur.prompt;
+    $("repaint-prompt").value = chPrompt;
+    renderRepaintBoxButtons();
+    $("repaint-modal").classList.remove("hidden");
+  }
+
+  function renderRepaintBoxButtons() {
+    document.querySelectorAll(".rbox-btn").forEach((btn) => {
+      const act = btn.dataset.rbox === state.repaintBoxKey;
+      btn.className = `btn rbox-btn ${act ? "btn-primary" : "btn-ghost"}`;
+    });
+  }
+
+  async function runCharacterRepaint() {
+    const cur = state.history.find((h) => h.id === state.activeHistoryId) || state.history[0];
+    if (!cur?.image?.filename) return;
+    const boxes = {
+      left: { x: 0.0, y: 0.0, w: 0.52, h: 1.0 },
+      right: { x: 0.48, y: 0.0, w: 0.52, h: 1.0 },
+      center: { x: 0.24, y: 0.0, w: 0.52, h: 1.0 },
+    };
+    const loras = JSON.parse(JSON.stringify(state.loras));
+    const extraLora = $("repaint-extra-lora").value;
+    if (extraLora) {
+      const w = Number($("repaint-extra-lora-w").value || 0.8);
+      const ex = loras.find((l) => l.file === extraLora);
+      if (ex) { ex.weight = w; ex.enabled = true; }
+      else loras.push({ file: extraLora, weight: w, enabled: true });
+    }
+
+    $("repaint-modal").classList.add("hidden");
+    setGenerating(true);
+    $("progress-phase").textContent = "已提交单人局部重绘...";
+
+    try {
+      const res = await api("/api/repaint-character", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          clientId: CLIENT_ID,
+          workflow: cur.workflow,
+          animaCheckpoint: state.animaCheckpoint,
+          sourceFilename: cur.image.filename,
+          sourceSubfolder: cur.image.subfolder || "",
+          width: cur.outW || cur.width,
+          height: cur.outH || cur.height,
+          steps: state.steps,
+          cfg: state.cfg,
+          sampler: state.sampler,
+          scheduler: state.scheduler,
+          seed: -1,
+          denoise: state.repaintDenoise,
+          prompt: $("repaint-prompt").value.trim(),
+          negative: state.neg,
+          box: boxes[state.repaintBoxKey] || boxes.left,
+          loras,
+        }),
+      });
+      state.activePromptId = res.promptId;
+      pollCompletionFallback(res.promptId);
+    } catch (e) {
+      setGenerating(false);
+      toast(`局部重绘提交失败：${e.message}`);
+    }
+  }
+
+  // -------------------- Workflow & Preset Helpers --------------------
+  function switchWorkflow(wf) {
+    if (state.workflow === wf) return;
+    state.workflow = wf;
+    state.loraCat = "recommended";
+    if (wf === "moss") {
+      applyMossPreset(state.mossPreset);
+    } else {
+      state.neg = "worst quality, low quality, score_1, score_2, score_3, bad anatomy, extra fingers, blurry";
+      state.negOpen = true;
+      applyAnimaCheckpoint(state.animaCheckpoint);
+      state.loras = [];
+      syncAll();
+    }
+    if (state.activeView === "shop") openStorefront();
+    toast(`已切换至 ${wf === "anima" ? "Anima" : "MOSS Image"}`);
+  }
+
+  function applyMossPreset(key) {
+    state.mossPreset = key;
+    const p = state.boot?.mossLibrary?.presets?.[key];
+    if (p) {
+      state.mossFields.style = p.suffix || "";
+      state.neg = p.negative || "";
+      state.negOpen = Boolean(state.neg);
+      state.steps = state.mossTurbo ? 4 : (p.steps || 22);
+      state.cfg = state.mossTurbo ? 1.0 : (p.cfg || 2.5);
+      state.sampler = p.sampler_name || "er_sde";
+      state.scheduler = p.scheduler || "simple";
+      state.loras = (p.loras || []).map(([file, weight]) => ({
+        file,
+        weight: Number(weight),
+        enabled: Number(weight) !== 0,
+      }));
+    }
+    syncAll();
+  }
+
+  function applyAnimaCheckpoint(ckpt) {
+    state.animaCheckpoint = ckpt;
+    const isTurbo = ckpt.toLowerCase().includes("turbo");
+    state.steps = isTurbo ? 8 : 26;
+    state.cfg = isTurbo ? 1.8 : 4.0;
+    state.sampler = isTurbo ? "euler" : "er_sde";
+    state.scheduler = isTurbo ? "sgm_uniform" : "simple";
+    syncAll();
+  }
+
+  function switchMobileTab(tab) {
+    state.mobileTab = tab;
+    const grid = $("studio-grid");
+    grid.classList.toggle("mobile-show-create", tab === "create");
+    grid.classList.toggle("mobile-show-result", tab === "result");
+    $("mtab-create").className = `btn ${tab === "create" ? "btn-primary" : "btn-secondary"}`;
+    $("mtab-result").className = `btn ${tab === "result" ? "btn-primary" : "btn-secondary"}`;
+  }
+
+  function syncAll() {
+    renderWorkflowHeader();
+    renderPromptComposer();
+    renderComposition();
+    renderControlNet();
+    renderResolutionAndHires();
+    renderSampling();
+    renderLoraStack();
+    renderStage();
+  }
+
+  function escapeHtml(s) {
+    return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  }
+  function escapeAttr(s) { return escapeHtml(s); }
+
+  // -------------------- Event Listeners & Init --------------------
+  function bindEvents() {
+    $("btn-theme-toggle").onclick = () => {
+      const light = document.body.classList.toggle("theme-light");
+      $("btn-theme-toggle").textContent = light ? "☾" : "☀";
+      localStorage.setItem("forgepad_theme", light ? "light" : "dark");
+    };
+    if (localStorage.getItem("forgepad_theme") === "light") {
+      document.body.classList.add("theme-light");
+      $("btn-theme-toggle").textContent = "☾";
+    }
+
+    $("btn-dismiss-warn").onclick = () => $("preview-warning-banner").classList.add("hidden");
+    $("view-btn-studio").onclick = () => { state.activeView = "studio"; renderViewSwitch(); };
+    $("view-btn-shop").onclick = openStorefront;
+    $("btn-go-shop").onclick = openStorefront;
+    $("btn-shop-sticky").onclick = openStorefront;
+    $("btn-tag-back").onclick = () => { state.activeView = "studio"; renderViewSwitch(); };
+    $("btn-moss-shop-back").onclick = () => { state.activeView = "studio"; renderViewSwitch(); };
+
+    $("wf-btn-anima").onclick = () => switchWorkflow("anima");
+    $("wf-btn-moss").onclick = () => switchWorkflow("moss");
+    $("mtab-create").onclick = () => switchMobileTab("create");
+    $("mtab-result").onclick = () => switchMobileTab("result");
+
+    $("anima-checkpoint").onchange = (e) => applyAnimaCheckpoint(e.target.value);
+    $("moss-turbo-toggle").onchange = (e) => {
+      state.mossTurbo = e.target.checked;
+      state.steps = state.mossTurbo ? 4 : 22;
+      state.cfg = state.mossTurbo ? 1.0 : 2.5;
+      renderSampling();
+    };
+
+    $("pmode-structured").onclick = () => { state.promptMode = "structured"; renderPromptComposer(); };
+    $("pmode-raw").onclick = () => { state.rawPrompt = compilePromptPreview(); state.promptMode = "raw"; renderPromptComposer(); };
+    $("raw-prompt-input").oninput = (e) => { state.rawPrompt = e.target.value; renderCompiledPreview(); };
+    $("btn-copy-compiled").onclick = () => { navigator.clipboard?.writeText(compilePromptPreview()); toast("已复制提示词"); };
+    $("toggle-neg-btn").onclick = () => { state.negOpen = !state.negOpen; renderNegative(); };
+    $("neg-input").oninput = (e) => { state.neg = e.target.value; renderNegative(); };
+
+    // Composition
+    $("comp-toggle").onchange = (e) => {
+      state.composition.enabled = e.target.checked;
+      if (state.composition.enabled && !state.composition.characters[0]?.prompt) {
+        state.composition.characters[0].prompt = state.workflow === "anima" ? state.animaFields.character : state.mossFields.subject;
+      }
+      renderComposition();
+      renderPromptComposer();
+    };
+    $("btn-add-comp-char").onclick = () => {
+      const limit = state.workflow === "anima" ? 2 : 11;
+      if (state.composition.characters.length >= limit) return;
+      state.composition.characters.push({ x: 0.72, y: 0.52, w: 0.45, h: 1.0, scale: "medium", strength: 1.0, prompt: "" });
+      const n = state.composition.characters.length;
+      state.composition.characters.forEach((c, i) => { c.x = +((i + 1) / (n + 1)).toFixed(2); });
+      state.composition.selectedCharIdx = n - 1;
+      renderComposition();
+      renderCompiledPreview();
+    };
+
+    // ControlNet
+    $("cn-toggle").onchange = (e) => { state.controlnet.enabled = e.target.checked; renderControlNet(); };
+    $("btn-add-cn-unit").onclick = () => {
+      if (state.controlnet.units.length >= 2) return;
+      state.controlnet.units.push({
+        enabled: true, type: "depth", preprocessor: "depth_anything_v2",
+        strength: 0.65, startPercent: 0.0, endPercent: 0.80,
+        imageName: "", localPreviewUrl: "", preprocessedUrl: "",
+      });
+      renderControlNet();
+    };
+    $("cn-file-input").onchange = async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const fd = new FormData();
+      fd.append("image", file, file.name);
+      toast("正在上传参考图至 ComfyUI...");
+      try {
+        const res = await api("/api/upload-image", { method: "POST", body: fd });
+        const u = state.controlnet.units[state.controlnet.uploadingUnitIdx];
+        u.imageName = res.name;
+        u.localPreviewUrl = URL.createObjectURL(file);
+        u.preprocessedUrl = "";
+        renderControlNet();
+        toast(`参考图已上传：${res.name}`);
+      } catch (err) {
+        toast(`上传失败：${err.message}`);
+      } finally {
+        e.target.value = "";
+      }
+    };
+
+    // Resolution & Hires
+    $("width-slider").oninput = (e) => { state.width = Number(e.target.value); renderResolutionAndHires(); };
+    $("height-slider").oninput = (e) => { state.height = Number(e.target.value); renderResolutionAndHires(); };
+    $("btn-swap-wh").onclick = () => { [state.width, state.height] = [state.height, state.width]; renderResolutionAndHires(); };
+    $("hires-toggle").onchange = (e) => { state.hires.enabled = e.target.checked; renderResolutionAndHires(); };
+    document.querySelectorAll(".hscale-btn").forEach((btn) => {
+      btn.onclick = () => { state.hires.scale = Number(btn.dataset.hscale); renderResolutionAndHires(); };
+    });
+    $("hires-upscaler").onchange = (e) => { state.hires.upscaler = e.target.value; };
+    $("hires-denoise-slider").oninput = (e) => { state.hires.denoise = Number(e.target.value); renderResolutionAndHires(); };
+    $("hires-steps-slider").oninput = (e) => { state.hires.steps = Number(e.target.value); renderResolutionAndHires(); };
+    $("hires-tiled-vae").onchange = (e) => { state.hires.tiledVae = e.target.checked; };
+
+    // Sampling & Seed
+    $("steps-slider").oninput = (e) => { state.steps = Number(e.target.value); renderSampling(); };
+    document.querySelectorAll(".step-nudge").forEach((btn) => {
+      btn.onclick = () => { state.steps = Math.max(4, Math.min(50, state.steps + Number(btn.dataset.stepDelta))); renderSampling(); };
+    });
+    $("cfg-slider").oninput = (e) => { state.cfg = Number(e.target.value); renderSampling(); };
+    document.querySelectorAll(".cfg-nudge").forEach((btn) => {
+      btn.onclick = () => { state.cfg = Math.max(1.0, Math.min(10.0, +(state.cfg + Number(btn.dataset.cfgDelta)).toFixed(1))); renderSampling(); };
+    });
+    $("sampler-select").onchange = (e) => { state.sampler = e.target.value; };
+    $("scheduler-select").onchange = (e) => { state.scheduler = e.target.value; };
+    $("seed-input").oninput = (e) => { state.seed = e.target.value === "" ? -1 : Number(e.target.value); };
+    $("btn-seed-random").onclick = () => { state.seed = -1; renderSampling(); };
+    $("btn-seed-reuse").onclick = () => { if (state.lastSeed != null) { state.seed = state.lastSeed; renderSampling(); } };
+
+    // Generate / Interrupt
+    $("btn-generate").onclick = runGenerate;
+    $("btn-generate-sticky").onclick = runGenerate;
+    $("btn-interrupt").onclick = async () => {
+      await api("/api/interrupt", { method: "POST" }).catch(() => {});
+      state.activePromptId = null;
+      setGenerating(false);
+      toast("已发送中止信号");
+    };
+
+    // Stage actions
+    $("btn-lock-preview-seed").onclick = () => {
+      const cur = state.history.find((h) => h.id === state.activeHistoryId) || state.history[0];
+      if (cur) { state.seed = cur.seed; renderSampling(); toast(`已锁定种子：${cur.seed}`); }
+    };
+    $("btn-send-hires").onclick = () => {
+      const cur = state.history.find((h) => h.id === state.activeHistoryId) || state.history[0];
+      if (cur) {
+        state.seed = cur.seed;
+        state.hires.enabled = true;
+        renderResolutionAndHires();
+        renderSampling();
+        toast(`已锁种子 ${cur.seed} 并开启高清重绘，点「生成 1 张图像」即可`);
+      }
+    };
+    $("btn-reuse-all").onclick = () => {
+      const cur = state.history.find((h) => h.id === state.activeHistoryId) || state.history[0];
+      if (!cur) return;
+      state.workflow = cur.workflow;
+      state.promptMode = "raw";
+      state.rawPrompt = cur.prompt;
+      state.neg = cur.negative || "";
+      state.width = cur.width;
+      state.height = cur.height;
+      state.steps = cur.steps;
+      state.cfg = cur.cfg;
+      state.sampler = cur.sampler;
+      state.scheduler = cur.scheduler;
+      state.seed = cur.seed;
+      state.loras = JSON.parse(JSON.stringify(cur.loras || []));
+      syncAll();
+      toast("已回填该图全部参数与 LoRA");
+    };
+    $("btn-open-repaint").onclick = openRepaintModal;
+    $("btn-close-repaint-modal").onclick = () => $("repaint-modal").classList.add("hidden");
+    $("btn-cancel-repaint").onclick = () => $("repaint-modal").classList.add("hidden");
+    document.querySelectorAll(".rbox-btn").forEach((btn) => {
+      btn.onclick = () => { state.repaintBoxKey = btn.dataset.rbox; renderRepaintBoxButtons(); };
+    });
+    $("repaint-denoise-slider").oninput = (e) => {
+      state.repaintDenoise = Number(e.target.value);
+      $("repaint-denoise-val").textContent = state.repaintDenoise.toFixed(2);
+    };
+    $("btn-run-repaint").onclick = runCharacterRepaint;
+
+    // Anima Tag Shop Search
+    let tagDebounce = null;
+    $("tag-search-input").oninput = (e) => {
+      state.tagSearch = e.target.value;
+      clearTimeout(tagDebounce);
+      if (!state.tagSearch.trim()) { state.tagSearchHits = []; renderAnimaTagShop(); return; }
+      tagDebounce = setTimeout(async () => {
+        const res = await api(`/api/tags/search?q=${encodeURIComponent(state.tagSearch.trim())}&limit=90`);
+        state.tagSearchHits = res.results || [];
+        renderAnimaTagShop();
+      }, 180);
+    };
+    $("tag-space-toggle").onchange = (e) => { state.tagConvertSpaces = e.target.checked; renderAnimaTagShop(); };
+
+    // MOSS Character Shop Search & Filters
+    let mossDebounce = null;
+    $("moss-char-search").oninput = (e) => {
+      state.mossSearch = e.target.value;
+      state.mossPage = 1;
+      clearTimeout(mossDebounce);
+      mossDebounce = setTimeout(fetchMossBrowsePage, 220);
+    };
+    $("moss-char-gender").onchange = (e) => { state.mossGender = e.target.value; state.mossPage = 1; fetchMossBrowsePage(); };
+    $("moss-char-hair").onchange = (e) => { state.mossHair = e.target.value; state.mossPage = 1; fetchMossBrowsePage(); };
+    $("moss-page-prev").onclick = () => { if (state.mossPage > 1) { state.mossPage -= 1; fetchMossBrowsePage(); } };
+    $("moss-page-next").onclick = () => { state.mossPage += 1; fetchMossBrowsePage(); };
+
+    // LoRA Modal
+    $("btn-open-lora-drawer").onclick = () => { $("lora-modal").classList.remove("hidden"); renderLoraModal(); };
+    $("btn-lora-sticky").onclick = () => { $("lora-modal").classList.remove("hidden"); renderLoraModal(); };
+    $("btn-close-lora-modal").onclick = () => $("lora-modal").classList.add("hidden");
+    $("btn-done-lora-modal").onclick = () => $("lora-modal").classList.add("hidden");
+    $("lora-search").oninput = (e) => { state.loraSearch = e.target.value; renderLoraModal(); };
+
+    // Presets Modal
+    $("btn-open-presets").onclick = () => { $("presets-modal").classList.remove("hidden"); renderPresetsModal(); };
+    $("btn-close-presets-modal").onclick = () => $("presets-modal").classList.add("hidden");
+    function openSaveModal() {
+      $("presets-modal").classList.add("hidden");
+      $("new-preset-name").value = "";
+      $("save-preset-modal").classList.remove("hidden");
+      renderSavePresetModal();
+    }
+    $("btn-save-preset").onclick = openSaveModal;
+    $("btn-new-preset-from-modal").onclick = openSaveModal;
+    $("btn-close-save-modal").onclick = () => $("save-preset-modal").classList.add("hidden");
+    $("btn-cancel-save-preset").onclick = () => $("save-preset-modal").classList.add("hidden");
+    document.querySelectorAll(".ptype-btn").forEach((btn) => {
+      btn.onclick = () => { state.newPresetType = btn.dataset.ptype; renderSavePresetModal(); };
+    });
+    $("btn-confirm-save-preset").onclick = async () => {
+      const name = $("new-preset-name").value.trim() || `${state.workflow.toUpperCase()} 预设 ${state.presets.length + 1}`;
+      const isAnima = state.workflow === "anima";
+      let data = {};
+      if (state.newPresetType === "character") {
+        data = {
+          ...(isAnima ? { animaFields: { character: state.animaFields.character } } : { mossFields: { subject: state.mossFields.subject } }),
+          neg: state.neg,
+          loras: state.loras.filter((l) => l.enabled),
+        };
+      } else if (state.newPresetType === "style") {
+        data = {
+          ...(isAnima ? { animaFields: { style: state.animaFields.style } } : { mossFields: { style: state.mossFields.style } }),
+          loras: state.loras.filter((l) => l.enabled),
+        };
+      } else {
+        data = {
+          animaCheckpoint: state.animaCheckpoint,
+          mossPreset: state.mossPreset,
+          animaFields: JSON.parse(JSON.stringify(state.animaFields)),
+          mossFields: JSON.parse(JSON.stringify(state.mossFields)),
+          neg: state.neg,
+          width: state.width, height: state.height,
+          steps: state.steps, cfg: state.cfg,
+          sampler: state.sampler, scheduler: state.scheduler,
+          hires: JSON.parse(JSON.stringify(state.hires)),
+          composition: JSON.parse(JSON.stringify(state.composition)),
+          loras: JSON.parse(JSON.stringify(state.loras)),
+        };
+      }
+      const res = await api("/api/presets", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name,
+          type: state.newPresetType,
+          workflow: state.workflow,
+          summary: `${state.width}×${state.height} · ${state.steps}步 · ${state.loras.filter((l) => l.enabled).length} LoRA`,
+          data,
+        }),
+      });
+      state.presets = res.presets || [];
+      $("save-preset-modal").classList.add("hidden");
+      renderWorkflowHeader();
+      toast(`预设「${name}」已保存并同步`);
+    };
+  }
+
+  async function init() {
+    bindEvents();
+    try {
+      const boot = await api("/api/bootstrap");
+      state.boot = boot;
+      state.presets = boot.presets || [];
+      state.favoriteTags = boot.favorites || [];
+      state.mossFavorites = boot.mossFavorites || [];
+      state.history = boot.history || [];
+      if (state.history.length) {
+        state.activeHistoryId = state.history[0].id;
+        state.lastSeed = state.history[0].seed;
+      }
+
+      // Populate dropdowns
+      const models = boot.animaModels?.length ? boot.animaModels : ["anima-base-v1.0.safetensors"];
+      $("anima-checkpoint").innerHTML = models.map((m) => `<option value="${escapeAttr(m)}">${escapeHtml(m)}</option>`).join("");
+      state.animaCheckpoint = models.includes("anima-base-v1.0.safetensors") ? "anima-base-v1.0.safetensors" : models[0];
+
+      const upscalers = [...(boot.upscalers || []), "latent_bislerp", "latent_nearest"];
+      $("hires-upscaler").innerHTML = upscalers.map((u) => {
+        const lbl = u === "latent_bislerp" ? "Latent 放大 (bislerp · 省显存)" : u === "latent_nearest" ? "Latent 放大 (nearest-exact)" : `${u} (像素超分)`;
+        return `<option value="${escapeAttr(u)}">${escapeHtml(lbl)}</option>`;
+      }).join("");
+      state.hires.upscaler = upscalers[0];
+
+      $("sampler-select").innerHTML = (boot.samplers || ["er_sde", "euler"]).map((s) => `<option value="${escapeAttr(s)}">${escapeHtml(s)}</option>`).join("");
+      $("scheduler-select").innerHTML = (boot.schedulers || ["simple", "normal"]).map((s) => `<option value="${escapeAttr(s)}">${escapeHtml(s)}</option>`).join("");
+
+      if (boot.previewWarning) {
+        $("preview-warning-banner").classList.remove("hidden");
+      }
+
+      syncAll();
+      updateStatus(boot.comfyOnline ? "connected" : "offline");
+      connectWS();
+    } catch (e) {
+      toast(`初始化失败：${e.message}`);
+    }
+  }
+
+  init();
+})();
