@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 import os
 import socket
@@ -14,6 +15,7 @@ from typing import Any
 
 import aiohttp
 from aiohttp import web
+from PIL import Image, PngImagePlugin
 
 from moss_catalog import MossCharacterCatalog
 from tag_index import TagIndex
@@ -98,6 +100,40 @@ def save_json_file(path: Path, data: Any) -> None:
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     tmp.replace(path)
+
+
+def strip_png_metadata_bytes(raw_bytes: bytes) -> bytes:
+    """Losslessly re-save image bytes with all PNG text/workflow/EXIF metadata removed."""
+    with Image.open(io.BytesIO(raw_bytes)) as img:
+        img.load()
+        img.info.clear()
+        out = io.BytesIO()
+        fmt = (img.format or "PNG").upper()
+        if fmt == "PNG":
+            img.save(out, format="PNG", pnginfo=PngImagePlugin.PngInfo())
+        elif fmt in ("JPEG", "JPG"):
+            img.convert("RGB").save(out, format="JPEG", quality=95)
+        else:
+            img.save(out, format="PNG", pnginfo=PngImagePlugin.PngInfo())
+        return out.getvalue()
+
+
+def strip_output_file_in_place(subfolder: str, filename: str) -> bool:
+    """Strip PNG metadata directly on the saved file under ComfyUI/output if COMFY_ROOT is set."""
+    if not COMFY_ROOT or not filename:
+        return False
+    out_root = (COMFY_ROOT / "output").resolve()
+    target = (out_root / subfolder / filename).resolve()
+    if not str(target).startswith(str(out_root)) or not target.is_file():
+        return False
+    try:
+        cleaned = strip_png_metadata_bytes(target.read_bytes())
+        tmp = target.with_suffix(target.suffix + ".clean.tmp")
+        tmp.write_bytes(cleaned)
+        tmp.replace(target)
+        return True
+    except Exception:
+        return False
 
 
 def classify_lora(filename: str) -> tuple[str, str, float, float, float]:
@@ -532,6 +568,7 @@ async def handle_generate(request: web.Request) -> web.Response:
     pid = res["prompt_id"]
     meta["promptId"] = pid
     meta["startedAt"] = time.time()
+    meta["stripMetadata"] = bool(body.get("stripMetadata", True))
     PENDING_META[pid] = meta
     return web.json_response({"ok": True, "promptId": pid, "meta": meta})
 
@@ -581,6 +618,7 @@ async def handle_repaint_character(request: web.Request) -> web.Response:
     meta = built["meta"]
     meta["promptId"] = pid
     meta["startedAt"] = time.time()
+    meta["stripMetadata"] = bool(body.get("stripMetadata", True))
     PENDING_META[pid] = meta
     return web.json_response({"ok": True, "promptId": pid, "meta": meta})
 
@@ -621,12 +659,23 @@ async def handle_history_item(request: web.Request) -> web.Response:
 
     meta = PENDING_META.pop(pid, None)
     if meta and images:
+        strip_flag = bool(meta.get("stripMetadata", False))
+        if strip_flag:
+            for im in images:
+                if im.get("type", "output") == "output":
+                    await asyncio.to_thread(
+                        strip_output_file_in_place,
+                        im.get("subfolder", ""),
+                        im["filename"],
+                    )
+                    im["url"] = im["url"] + "&strip=1"
         elapsed = round(time.time() - float(meta.get("startedAt", time.time())), 1)
         record = {
             **meta,
             "id": pid,
             "elapsed": f"{elapsed}s",
             "image": images[0],
+            "metadataStripped": strip_flag,
             "createdAt": int(time.time()),
         }
         history = load_json_file(HISTORY_FILE, [])
@@ -639,13 +688,21 @@ async def handle_history_item(request: web.Request) -> web.Response:
 
 
 async def handle_image_proxy(request: web.Request) -> web.StreamResponse:
-    qs = request.query_string
+    params = {
+        k: v
+        for k, v in request.query.items()
+        if k not in ("download", "strip")
+    }
+    qs = urllib.parse.urlencode(params)
     session: aiohttp.ClientSession = request.app["http"]
     async with session.get(f"{COMFY_HTTP}/view?{qs}") as resp:
         if resp.status >= 400:
             raise web.HTTPNotFound()
         data = await resp.read()
         ctype = resp.headers.get("Content-Type", "image/png")
+        if request.query.get("strip") == "1":
+            data = await asyncio.to_thread(strip_png_metadata_bytes, data)
+            ctype = "image/png"
         headers = {"Cache-Control": "public, max-age=86400"}
         if request.query.get("download") == "1":
             fname = request.query.get("filename", "forgepad.png")

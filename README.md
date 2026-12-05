@@ -26,6 +26,7 @@
   - **高清修复 / 重绘（Hires. fix）**：支持像素超分模型（如 `RealESRGAN_x4plus.pth`）与省显存 Latent 放大，自动启用 `VAEDecodeTiled`。
   - **Anima ControlNet（LLLite）**：支持 Pose / Lineart / Depth 权重与 `controlnet_aux` 预处理器实时预览，可直接从 iPad 相册传图。
   - **多 LoRA 挂载与负权重**：支持正/负权重滑块（兼容 MOSS 反向滑块 LoRA）及同名 `.preview.png` 预览图。
+  - **无损抹除出图元数据（防泄露）**：支持自动清除 PNG 中的 `prompt` 与 `workflow` 信息块（同时覆盖本地落盘与 iPad 保存原图），防止他人从原图提取提示词与工作流，同时 ForgePad 历史记录仍保留个人参数回填。
   - **跨设备预设同步**：在 iPad 上保存「完整套组 / 角色卡 / 画风+LoRA」，持久化存放在电脑端 `data/presets.json`。
 
 ---

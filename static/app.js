@@ -218,6 +218,7 @@
     // Repaint modal
     repaintBoxKey: "left",
     repaintDenoise: 0.65,
+    stripMetadata: localStorage.getItem("forgepad_strip_meta") !== "0",
   };
 
   function toast(msg) {
@@ -989,12 +990,15 @@
 
     if (!state.isGenerating && cur.image?.url) {
       $("live-badge").classList.add("hidden");
-      $("stage-mode-badge").textContent = "成图预览";
-      $("stage-img").src = cur.image.url;
+      $("stage-mode-badge").textContent = state.stripMetadata || cur.metadataStripped ? "成图预览 · 已抹除元数据" : "成图预览";
+      const baseUrl = cur.image.url.replace(/([&?])strip=1/g, "");
+      const sep = baseUrl.includes("?") ? "&" : "?";
+      const viewUrl = state.stripMetadata ? `${baseUrl}${sep}strip=1` : baseUrl;
+      $("stage-img").src = viewUrl;
       $("stage-img").classList.remove("hidden");
       $("stage-placeholder").classList.add("hidden");
       const dl = $("btn-download-img");
-      dl.href = `${cur.image.url}&download=1`;
+      dl.href = `${viewUrl}&download=1`;
       dl.download = cur.image.filename || "forgepad.png";
       dl.classList.remove("hidden");
     }
@@ -1068,6 +1072,7 @@
       hires: state.hires,
       controlnet: state.controlnet,
       composition: state.composition,
+      stripMetadata: state.stripMetadata,
     };
 
     setGenerating(true);
@@ -1712,6 +1717,7 @@
           negative: state.neg,
           box: boxes[state.repaintBoxKey] || boxes.left,
           loras,
+          stripMetadata: state.stripMetadata,
         }),
       });
       state.activePromptId = res.promptId;
@@ -1923,6 +1929,14 @@
       state.activePromptId = null;
       setGenerating(false);
       toast("已发送中止信号");
+    };
+
+    $("strip-meta-toggle").checked = state.stripMetadata;
+    $("strip-meta-toggle").onchange = (e) => {
+      state.stripMetadata = e.target.checked;
+      localStorage.setItem("forgepad_strip_meta", state.stripMetadata ? "1" : "0");
+      renderStage();
+      toast(state.stripMetadata ? "已开启：自动无损抹除出图元数据（防泄露提示词与工作流）" : "已关闭元数据抹除（保留 ComfyUI 原始 PNG 信息）");
     };
 
     // Stage actions
