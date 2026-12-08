@@ -191,6 +191,23 @@ button:disabled { opacity: 0.48; cursor: not-allowed; }
   max-width: 1520px;
   margin: 0 auto;
 }
+.studio-grid.layout-wide-prompt {
+  grid-template-columns: minmax(480px, 1.65fr) minmax(300px, 1fr);
+}
+.studio-grid.layout-wide-prompt .stage-canvas {
+  min-height: 220px;
+  max-height: 44vh;
+}
+.studio-grid.layout-wide-prompt .stage-canvas img,
+.studio-grid.layout-wide-prompt .stage-canvas canvas {
+  max-height: 40vh;
+}
+
+textarea.auto-grow {
+  overflow-y: hidden;
+  resize: none;
+  line-height: 1.55;
+}
 
 .pane-controls {
   padding: 14px;
@@ -393,12 +410,79 @@ button:disabled { opacity: 0.48; cursor: not-allowed; }
   overflow: hidden;
   padding: 10px;
 }
-.stage-canvas img {
+.stage-canvas img,
+.stage-canvas canvas {
   max-width: 100%;
   max-height: 64vh;
   border-radius: 10px;
   object-fit: contain;
   display: block;
+  cursor: zoom-in;
+}
+
+/* Color Grading Panel */
+.grade-panel {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.grade-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 14px;
+}
+.grade-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.grade-row input[type="range"] {
+  height: 20px;
+}
+
+/* History Date Pills */
+.date-pill {
+  flex-shrink: 0;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--muted);
+}
+.date-pill.active {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: var(--primary-fg);
+}
+
+/* Lightbox Fullscreen Preview */
+.lightbox-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  background: rgba(5, 7, 12, 0.9);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 18px;
+  gap: 12px;
+}
+.lightbox-backdrop img {
+  max-width: 96vw;
+  max-height: 84vh;
+  object-fit: contain;
+  border-radius: 10px;
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.55);
+}
+@media (max-width: 600px) {
+  .grade-grid { grid-template-columns: 1fr; }
 }
 .live-badge {
   position: absolute;

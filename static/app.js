@@ -223,9 +223,30 @@
     mossPage: 1,
     mossTotal: 0,
     mossItems: [],
-    mossTarget: "add_comp", // 'subject' | 'add_comp' | 'replace_selected'
+    mossTarget: "add_comp", // 'raw_append' | 'subject' | 'add_comp' | 'replace_selected'
+    mossDensity: safeStorageGet("forgepad_moss_density") || "light", // 'minimal' | 'light' | 'full'
     mossFavorites: [],
     mossSyncing: false,
+    // Stage layout, color grading & history date archiving
+    stageCompact: safeStorageGet("forgepad_stage_compact") === "1",
+    historyDateFilter: "all", // 'all' | 'YYYY-MM-DD'
+    gradeOpen: false,
+    gradeComparing: false,
+    gradeBusy: false,
+    gradeParams: {
+      highlights: 0,
+      shadows: 0,
+      brightness: 0,
+      contrast: 0,
+      warmth: 0,
+      saturation: 0,
+      vibrance: 0,
+    },
+    gradeSourceUrl: "",
+    gradeSourceData: null,
+    gradeCanvasW: 0,
+    gradeCanvasH: 0,
+    gradeRafId: 0,
     // Render caches to avoid unnecessary image/DOM churn
     lastStageUrl: "",
     lastHistRenderKey: "",
@@ -246,6 +267,428 @@
     el.classList.remove("hidden");
     clearTimeout(el._t);
     el._t = setTimeout(() => el.classList.add("hidden"), 2400);
+  }
+
+  function autoGrowTextarea(el) {
+    if (!el) return;
+    el.style.height = "auto";
+    const minH = Number(el.dataset.minHeight || 48);
+    if (el.scrollHeight > 0) {
+      el.style.height = `${Math.max(minH, el.scrollHeight + 2)}px`;
+    }
+  }
+
+  function autoGrowAllPrompts() {
+    document.querySelectorAll("textarea.auto-grow").forEach((el) => autoGrowTextarea(el));
+  }
+
+  function applyStageLayout() {
+    const grid = $("studio-grid");
+    if (grid) grid.classList.toggle("layout-wide-prompt", state.stageCompact);
+    const btn = $("btn-toggle-stage-size");
+    if (btn) {
+      btn.textContent = state.stageCompact ? "恢复预览" : "缩小预览";
+      btn.classList.toggle("btn-primary", state.stageCompact);
+      btn.classList.toggle("btn-ghost", !state.stageCompact);
+    }
+    requestAnimationFrame(autoGrowAllPrompts);
+  }
+
+  const GRADE_DEFAULT = {
+    highlights: 0,
+    shadows: 0,
+    brightness: 0,
+    contrast: 0,
+    warmth: 0,
+    saturation: 0,
+    vibrance: 0,
+  };
+
+  const GRADE_PRESETS = {
+    anti_overexp: { highlights: -38, shadows: 8, brightness: -6, contrast: 4, warmth: 0, saturation: -10, vibrance: -8 },
+    soft_desat: { highlights: -14, shadows: 6, brightness: 0, contrast: -4, warmth: 0, saturation: -22, vibrance: -16 },
+    filmic_muted: { highlights: -20, shadows: -6, brightness: -4, contrast: 10, warmth: -8, saturation: -26, vibrance: -12 },
+    bright_clear: { highlights: -8, shadows: 22, brightness: 8, contrast: 6, warmth: 4, saturation: 4, vibrance: 6 },
+  };
+
+  const GRADE_LABELS = {
+    highlights: "高光",
+    shadows: "阴影",
+    saturation: "饱和度",
+    vibrance: "自然饱和",
+    brightness: "亮度",
+    contrast: "对比度",
+    warmth: "色温",
+  };
+
+  function hasActiveGrade(p = state.gradeParams) {
+    return Object.values(p || {}).some((v) => Number(v) !== 0);
+  }
+
+  function formatGradeSummary(p) {
+    if (!p || typeof p !== "object") return "";
+    const parts = [];
+    for (const [k, lbl] of Object.entries(GRADE_LABELS)) {
+      const v = Number(p[k] || 0);
+      if (v !== 0) parts.push(`${lbl} ${v > 0 ? "+" : ""}${v}`);
+    }
+    return parts.join(" · ");
+  }
+
+  function syncGradeSlidersUI() {
+    document.querySelectorAll("[data-gkey]").forEach((sl) => {
+      const k = sl.dataset.gkey;
+      const v = Number(state.gradeParams[k] || 0);
+      sl.value = v;
+      const out = $(`gval-${k}`);
+      if (out) out.textContent = v > 0 ? `+${v}` : String(v);
+    });
+    const toggleBtn = $("btn-toggle-grade");
+    if (toggleBtn) {
+      toggleBtn.classList.toggle("btn-primary", state.gradeOpen || hasActiveGrade());
+      toggleBtn.classList.toggle("btn-secondary", !(state.gradeOpen || hasActiveGrade()));
+    }
+    const panel = $("grade-panel");
+    if (panel) panel.classList.toggle("hidden", !state.gradeOpen);
+  }
+
+  function resetGradeState(closePanel = false) {
+    state.gradeParams = { ...GRADE_DEFAULT };
+    state.gradeComparing = false;
+    if (closePanel) state.gradeOpen = false;
+    syncGradeSlidersUI();
+    updateStageGradeVisibility();
+  }
+
+  function updateStageGradeVisibility() {
+    const img = $("stage-img");
+    const canvas = $("stage-grade-canvas");
+    if (!img || !canvas) return;
+    const showCanvas = !state.isGenerating && state.gradeOpen && hasActiveGrade() && !state.gradeComparing && Boolean(state.gradeSourceData);
+    canvas.classList.toggle("hidden", !showCanvas);
+    if (!state.isGenerating && state.lastStageUrl) {
+      img.classList.toggle("hidden", showCanvas);
+    }
+  }
+
+  function loadGradeSourceBitmap(url) {
+    if (!url) return Promise.resolve(false);
+    if (state.gradeSourceUrl === url && state.gradeSourceData) {
+      return Promise.resolve(true);
+    }
+    return new Promise((resolve) => {
+      const loader = new Image();
+      loader.crossOrigin = "anonymous";
+      loader.onload = () => {
+        const maxSide = 1100;
+        let w = loader.naturalWidth || 1;
+        let h = loader.naturalHeight || 1;
+        const scale = Math.min(1, maxSide / Math.max(w, h));
+        w = Math.max(1, Math.round(w * scale));
+        h = Math.max(1, Math.round(h * scale));
+        const off = document.createElement("canvas");
+        off.width = w;
+        off.height = h;
+        const octx = off.getContext("2d", { willReadFrequently: true });
+        octx.drawImage(loader, 0, 0, w, h);
+        state.gradeSourceData = octx.getImageData(0, 0, w, h);
+        state.gradeSourceUrl = url;
+        state.gradeCanvasW = w;
+        state.gradeCanvasH = h;
+        resolve(true);
+      };
+      loader.onerror = () => resolve(false);
+      loader.src = url;
+    });
+  }
+
+  function renderGradeCanvasNow() {
+    state.gradeRafId = 0;
+    const canvas = $("stage-grade-canvas");
+    const srcImg = state.gradeSourceData;
+    if (!canvas || !srcImg || !hasActiveGrade()) {
+      updateStageGradeVisibility();
+      return;
+    }
+    if (canvas.width !== state.gradeCanvasW || canvas.height !== state.gradeCanvasH) {
+      canvas.width = state.gradeCanvasW;
+      canvas.height = state.gradeCanvasH;
+    }
+    const ctx = canvas.getContext("2d");
+    const outImg = ctx.createImageData(state.gradeCanvasW, state.gradeCanvasH);
+    const s = srcImg.data;
+    const d = outImg.data;
+
+    const highlights = Number(state.gradeParams.highlights || 0);
+    const shadows = Number(state.gradeParams.shadows || 0);
+    const brightness = Number(state.gradeParams.brightness || 0);
+    const contrast = Number(state.gradeParams.contrast || 0);
+    const warmth = Number(state.gradeParams.warmth || 0);
+    const saturation = Number(state.gradeParams.saturation || 0);
+    const vibrance = Number(state.gradeParams.vibrance || 0);
+
+    const hasHS = highlights !== 0 || shadows !== 0;
+    const hMul = (highlights / 100) * (highlights < 0 ? 0.48 : 0.42);
+    const sMul = (shadows / 100) * (shadows > 0 ? 0.38 : 0.45);
+    const expMul = brightness !== 0 ? Math.pow(2, brightness / 65) : 1;
+    const cf = contrast !== 0 ? 1 + (contrast / 50) * 0.55 : 1;
+    const wShift = warmth !== 0 ? (warmth / 100) * 0.24 : 0;
+    const wR = 1 + wShift;
+    const wG = 1 + wShift * 0.15;
+    const wB = 1 - wShift;
+    const sf = saturation !== 0 ? 1 + saturation / 100 : 1;
+    const vNorm = vibrance / 100;
+
+    for (let i = 0, len = s.length; i < len; i += 4) {
+      let r = s[i] / 255;
+      let g = s[i + 1] / 255;
+      let b = s[i + 2] / 255;
+
+      if (hasHS) {
+        const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        if (highlights !== 0) {
+          let ht = (lum - 0.45) / 0.55;
+          if (ht > 0) {
+            if (ht > 1) ht = 1;
+            const hm = ht * ht * (3 - 2 * ht);
+            if (highlights < 0) {
+              const f = 1 + hMul * hm;
+              r *= f; g *= f; b *= f;
+            } else {
+              const f = hMul * hm;
+              r += (1 - r) * f; g += (1 - g) * f; b += (1 - b) * f;
+            }
+          }
+        }
+        if (shadows !== 0) {
+          let st = (0.55 - lum) / 0.55;
+          if (st > 0) {
+            if (st > 1) st = 1;
+            const sm = st * st * (3 - 2 * st);
+            if (shadows > 0) {
+              const f = sMul * sm;
+              r += (1 - r) * f; g += (1 - g) * f; b += (1 - b) * f;
+            } else {
+              const f = 1 + sMul * sm;
+              r *= f; g *= f; b *= f;
+            }
+          }
+        }
+      }
+
+      if (brightness !== 0) {
+        r *= expMul; g *= expMul; b *= expMul;
+      }
+      if (contrast !== 0) {
+        r = (r - 0.5) * cf + 0.5;
+        g = (g - 0.5) * cf + 0.5;
+        b = (b - 0.5) * cf + 0.5;
+      }
+      if (warmth !== 0) {
+        r *= wR; g *= wG; b *= wB;
+      }
+      if (saturation !== 0) {
+        const l1 = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        r = l1 + (r - l1) * sf;
+        g = l1 + (g - l1) * sf;
+        b = l1 + (b - l1) * sf;
+      }
+      if (vibrance !== 0) {
+        const rc = r < 0 ? 0 : (r > 1 ? 1 : r);
+        const gc = g < 0 ? 0 : (g > 1 ? 1 : g);
+        const bc = b < 0 ? 0 : (b > 1 ? 1 : b);
+        const mx = rc > gc ? (rc > bc ? rc : bc) : (gc > bc ? gc : bc);
+        const mn = rc < gc ? (rc < bc ? rc : bc) : (gc < bc ? gc : bc);
+        const sat = mx - mn;
+        const l2 = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        const vf = vibrance > 0
+          ? 1 + vNorm * (1 - sat) * 0.85
+          : 1 + vNorm * (0.35 + 0.65 * sat);
+        r = l2 + (r - l2) * vf;
+        g = l2 + (g - l2) * vf;
+        b = l2 + (b - l2) * vf;
+      }
+
+      d[i] = r <= 0 ? 0 : (r >= 1 ? 255 : Math.round(r * 255));
+      d[i + 1] = g <= 0 ? 0 : (g >= 1 ? 255 : Math.round(g * 255));
+      d[i + 2] = b <= 0 ? 0 : (b >= 1 ? 255 : Math.round(b * 255));
+      d[i + 3] = s[i + 3];
+    }
+    ctx.putImageData(outImg, 0, 0);
+    updateStageGradeVisibility();
+  }
+
+  function scheduleGradeRender() {
+    if (!state.gradeOpen) return;
+    if (!state.gradeSourceData && state.lastStageUrl) {
+      loadGradeSourceBitmap(state.lastStageUrl).then((ok) => {
+        if (ok) scheduleGradeRender();
+      });
+      return;
+    }
+    if (!state.gradeRafId) {
+      state.gradeRafId = requestAnimationFrame(renderGradeCanvasNow);
+    }
+  }
+
+  async function runColorGradeExport(saveToHistory) {
+    if (state.gradeBusy) return;
+    const cur = state.history.find((h) => h.id === state.activeHistoryId) || state.history[0];
+    if (!cur?.image?.filename) {
+      toast("当前没有可调色的图片");
+      return;
+    }
+    if (!hasActiveGrade()) {
+      toast("尚未调整任何色彩参数");
+      return;
+    }
+    state.gradeBusy = true;
+    const dlBtn = $("btn-grade-download");
+    const svBtn = $("btn-grade-save");
+    if (dlBtn) dlBtn.disabled = true;
+    if (svBtn) svBtn.disabled = true;
+    toast(saveToHistory ? "正在按原始分辨率渲染并存入历史..." : "正在按原始分辨率渲染调色图...");
+    try {
+      const payload = {
+        sourceHistoryId: cur.id,
+        filename: cur.image.filename,
+        subfolder: cur.image.subfolder || "",
+        type: cur.image.type || "output",
+        params: state.gradeParams,
+        stripMetadata: state.stripMetadata,
+        saveToHistory,
+      };
+      if (!saveToHistory) {
+        const resp = await fetch("/api/color-grade", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        if (!resp.ok) {
+          const errText = await resp.text();
+          throw new Error(errText || `HTTP ${resp.status}`);
+        }
+        const blob = await resp.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `${cur.image.filename.replace(/\.png$/i, "")}_graded.png`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 4000);
+        toast("调色图已开始下载");
+      } else {
+        const res = await api("/api/color-grade", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+          timeoutMs: 30000,
+        });
+        if (res.record) {
+          state.history.unshift(res.record);
+          state.activeHistoryId = res.record.id;
+          state.historyDateFilter = "all";
+          state.lastHistRenderKey = "";
+          resetGradeState(false);
+          renderStage();
+          toast("已另存为新调色版本并加入历史记录");
+        }
+      }
+    } catch (e) {
+      toast(`调色处理失败：${e.message}`);
+    } finally {
+      state.gradeBusy = false;
+      if (dlBtn) dlBtn.disabled = false;
+      if (svBtn) svBtn.disabled = false;
+    }
+  }
+
+  function openLightbox() {
+    const cur = state.history.find((h) => h.id === state.activeHistoryId) || state.history[0];
+    const canvas = $("stage-grade-canvas");
+    const img = $("stage-img");
+    let src = "";
+    if (canvas && !canvas.classList.contains("hidden")) {
+      src = canvas.toDataURL("image/png");
+    } else if (img && !img.classList.contains("hidden") && img.src) {
+      src = img.src;
+    }
+    if (!src) return;
+    $("lightbox-img").src = src;
+    $("lightbox-caption").textContent = cur
+      ? `${cur.image?.filename || ""} · ${cur.outW || cur.width}×${cur.outH || cur.height}${hasActiveGrade() && state.gradeOpen ? " (实时调色预览)" : ""}`
+      : "";
+    $("lightbox-modal").classList.remove("hidden");
+  }
+
+  function formatLocalDateKey(tsSec) {
+    if (!tsSec) return "未知日期";
+    const d = new Date(Number(tsSec) * 1000);
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, "0");
+    const day = String(d.getDate()).padStart(2, "0");
+    return `${y}-${m}-${day}`;
+  }
+
+  function formatDatePillLabel(dateKey) {
+    const todayKey = formatLocalDateKey(Date.now() / 1000);
+    const yestKey = formatLocalDateKey(Date.now() / 1000 - 86400);
+    if (dateKey === todayKey) return "今天";
+    if (dateKey === yestKey) return "昨天";
+    return dateKey.length === 10 ? dateKey.slice(5) : dateKey;
+  }
+
+  function buildMossCharPrompt(it, density = state.mossDensity) {
+    const base = it.copyright && it.copyright.toLowerCase() !== "original"
+      ? `${it.name} from ${it.copyright}`
+      : it.name;
+    if (it.kind === "style") return it.copyPrompt || it.name;
+    if (density === "minimal") return base;
+    if (density === "full") return it.copyPrompt || base;
+
+    // Light mode (default): character identity + 3-4 concise anchor traits without macro close-up bloat
+    const anchors = [];
+    const seen = new Set();
+    const addAnchor = (raw) => {
+      const t = String(raw || "").trim().replace(/\.$/, "");
+      const low = t.toLowerCase();
+      if (!t || seen.has(low)) return;
+      seen.add(low);
+      anchors.push(t);
+    };
+
+    const rawCopy = String(it.copyPrompt || "");
+    const appMatch = rawCopy.match(/Appearance:\s*(.+)$/i);
+    const appTokens = appMatch
+      ? appMatch[1].split(",").map((x) => x.trim().replace(/\.$/, "")).filter(Boolean)
+      : [];
+
+    // Prefer clean hair & eye colors first
+    for (const h of (it.hair || []).slice(0, 1)) {
+      addAnchor(h.includes("hair") ? h : `${h} hair`);
+    }
+    for (const ey of (it.eyes || []).slice(0, 1)) {
+      addAnchor(ey.includes("eye") ? ey : `${ey} eyes`);
+    }
+
+    const macroSkipRe = /\b(ear fluff|hair between eyes|eyelash|eyebrow|pupil|iris|blush|smile|mouth|looking at|looking away|viewer|female human|male human|character|animal ears|bangs|sidelocks|forehead|parted lips|hair ornament|hair over|long hair|short hair|medium hair|very long hair|hair gathered)\b/i;
+    const priorityRe = /\b(cat ears|fox ears|rabbit ears|bunny ears|wolf ears|dog ears|elf ears|pointy ears|horns?|halo|wings?|tail|twintails|ponytail|braid|glasses|hairband|hat|beret|ribbon|bow|ahoge|heterochromia)\b/i;
+
+    for (const tok of appTokens) {
+      if (anchors.length >= 4) break;
+      if (macroSkipRe.test(tok)) continue;
+      if (priorityRe.test(tok)) addAnchor(tok);
+    }
+    if (anchors.length < 3) {
+      for (const tok of appTokens) {
+        if (anchors.length >= 4) break;
+        if (macroSkipRe.test(tok)) continue;
+        if (tok.split(/\s+/).length <= 3) addAnchor(tok);
+      }
+    }
+
+    return anchors.length ? `${base} (${anchors.join(", ")})` : base;
   }
 
   async function api(url, opts = {}) {
@@ -592,13 +1035,13 @@
               ${val ? `<button type="button" data-clear-fd="${fd.key}" class="btn btn-sm btn-ghost muted">清空</button>` : ""}
             </div>
           </div>
-          <textarea data-fd="${fd.key}" rows="${fd.rows}" placeholder="${fd.placeholder}">${escapeHtml(val)}</textarea>
+          <textarea data-fd="${fd.key}" class="auto-grow" rows="${fd.rows}" placeholder="${fd.placeholder}">${escapeHtml(val)}</textarea>
           ${sceneBar}
         </div>`;
       }).join("");
 
       document.querySelectorAll("[data-fd]").forEach((ta) => {
-        ta.oninput = () => { f[ta.dataset.fd] = ta.value; renderCompiledPreview(); };
+        ta.oninput = () => { f[ta.dataset.fd] = ta.value; autoGrowTextarea(ta); renderCompiledPreview(); };
       });
       document.querySelectorAll("[data-clear-fd]").forEach((btn) => {
         btn.onclick = () => { f[btn.dataset.clearFd] = ""; renderPromptComposer(); };
@@ -626,6 +1069,7 @@
 
     renderCompiledPreview();
     renderNegative();
+    requestAnimationFrame(autoGrowAllPrompts);
   }
 
   function renderCompiledPreview() {
@@ -758,7 +1202,7 @@
               ${comp.characters.length > 1 ? `<button type="button" data-cdel="${idx}" class="btn btn-sm btn-ghost">✕</button>` : ""}
             </div>
           </div>
-          <textarea data-cprompt="${idx}" rows="2" placeholder="${isAnima ? "该角色的专属外观/服装/动作 tag（如 red hair, twintails, maid dress）" : "该角色的英文外观或从 MOSS 角色商店点选（如 hatsune miku from vocaloid...）"}">${escapeHtml(ch.prompt || "")}</textarea>
+          <textarea data-cprompt="${idx}" class="auto-grow" rows="2" placeholder="${isAnima ? "该角色的专属外观/服装/动作 tag（如 red hair, twintails, maid dress）" : "该角色的英文外观或从 MOSS 角色商店点选（如 hatsune miku from vocaloid...）"}">${escapeHtml(ch.prompt || "")}</textarea>
         </div>`;
     }).join("");
 
@@ -770,8 +1214,9 @@
     });
     document.querySelectorAll("[data-cprompt]").forEach((ta) => {
       ta.onfocus = () => { comp.selectedCharIdx = Number(ta.dataset.cprompt); };
-      ta.oninput = () => { comp.characters[Number(ta.dataset.cprompt)].prompt = ta.value; renderCompiledPreview(); };
+      ta.oninput = () => { comp.characters[Number(ta.dataset.cprompt)].prompt = ta.value; autoGrowTextarea(ta); renderCompiledPreview(); };
     });
+    requestAnimationFrame(autoGrowAllPrompts);
     document.querySelectorAll("[data-cdel]").forEach((btn) => {
       btn.onclick = () => {
         comp.characters.splice(Number(btn.dataset.cdel), 1);
@@ -1100,28 +1545,55 @@
   // -------------------- Output Stage & History --------------------
   function renderStage() {
     $("mtab-count").textContent = state.history.length;
-    $("history-count-label").textContent = `${state.history.length} 张`;
 
-    const cur = state.history.find((h) => h.id === state.activeHistoryId) || state.history[0];
+    const dateGroups = new Map();
+    for (const h of state.history) {
+      const dk = formatLocalDateKey(h.createdAt);
+      dateGroups.set(dk, (dateGroups.get(dk) || 0) + 1);
+    }
+    if (state.historyDateFilter !== "all" && !dateGroups.has(state.historyDateFilter)) {
+      state.historyDateFilter = "all";
+    }
+    const filteredHistory = state.historyDateFilter === "all"
+      ? state.history
+      : state.history.filter((h) => formatLocalDateKey(h.createdAt) === state.historyDateFilter);
+
+    $("history-count-label").textContent = state.historyDateFilter === "all"
+      ? `${state.history.length} 张`
+      : `${filteredHistory.length} / ${state.history.length} 张`;
+
+    const cur = state.history.find((h) => h.id === state.activeHistoryId) || filteredHistory[0] || state.history[0];
     if (!cur) {
       $("meta-panel").classList.add("hidden");
       $("btn-download-img").classList.add("hidden");
+      $("btn-open-lightbox")?.classList.add("hidden");
+      $("history-date-bar").innerHTML = "";
       $("history-strip").innerHTML = `<div class="text-xs muted">暂无出图记录</div>`;
       return;
     }
 
     if (!state.isGenerating && cur.image?.url) {
       $("live-badge").classList.add("hidden");
-      $("stage-mode-badge").textContent = state.stripMetadata || cur.metadataStripped ? "成图预览 · 已抹除元数据" : "成图预览";
+      const modePrefix = cur.colorGrade ? "调色成图" : "成图预览";
+      $("stage-mode-badge").textContent = state.stripMetadata || cur.metadataStripped ? `${modePrefix} · 已抹除元数据` : modePrefix;
       const baseUrl = cur.image.url.replace(/([&?])strip=1/g, "");
       const sep = baseUrl.includes("?") ? "&" : "?";
       const viewUrl = state.stripMetadata ? `${baseUrl}${sep}strip=1` : baseUrl;
       if (state.lastStageUrl !== viewUrl) {
         $("stage-img").src = viewUrl;
         state.lastStageUrl = viewUrl;
+        state.gradeSourceUrl = "";
+        state.gradeSourceData = null;
+        if (hasActiveGrade()) {
+          resetGradeState(false);
+        } else if (state.gradeOpen) {
+          loadGradeSourceBitmap(viewUrl);
+        }
       }
       $("stage-img").classList.remove("hidden");
       $("stage-placeholder").classList.add("hidden");
+      $("btn-open-lightbox")?.classList.remove("hidden");
+      updateStageGradeVisibility();
       const dl = $("btn-download-img");
       dl.href = `${viewUrl}&download=1`;
       dl.download = cur.image.filename || "forgepad.png";
@@ -1129,12 +1601,12 @@
     }
 
     $("stage-dim-badge").textContent = `${cur.outW} × ${cur.outH}${cur.hiresEnabled ? ` (Hires ${cur.hiresScale}×)` : ""}`;
-    $("stage-time-badge").textContent = cur.elapsed ? `耗时 ${cur.elapsed}` : "";
+    $("stage-time-badge").textContent = cur.elapsed ? (cur.colorGrade ? `后期 · ${cur.elapsed}` : `耗时 ${cur.elapsed}`) : "";
 
     $("meta-panel").classList.remove("hidden");
     const badges = [
-      cur.workflow.toUpperCase(),
-      cur.model.replace(".safetensors", ""),
+      (cur.workflow || "moss").toUpperCase(),
+      (cur.model || "").replace(".safetensors", ""),
       `${cur.width}×${cur.height}${cur.hiresEnabled ? `→${cur.outW}×${cur.outH}` : ""}`,
       `Steps ${cur.steps}`,
       `CFG ${Number(cur.cfg).toFixed(1)}`,
@@ -1142,23 +1614,55 @@
       `Seed ${cur.seed}`,
     ];
     if (cur.controlnet?.length) badges.push(`CN: ${cur.controlnet.join("+")}`);
-    $("meta-badges").innerHTML = badges.map((b) => `<span class="pill">${escapeHtml(b)}</span>`).join("");
+    if (cur.colorGrade) badges.push("已调色");
+    $("meta-badges").innerHTML = badges.filter(Boolean).map((b) => `<span class="pill">${escapeHtml(b)}</span>`).join("");
+
+    const gradeEl = $("meta-grade");
+    if (gradeEl) {
+      const gSummary = formatGradeSummary(cur.colorGrade);
+      if (gSummary) {
+        gradeEl.textContent = `调色参数：${gSummary}${cur.gradedFrom ? `（源图 ${cur.gradedFrom}）` : ""}`;
+        gradeEl.classList.remove("hidden");
+      } else {
+        gradeEl.textContent = "";
+        gradeEl.classList.add("hidden");
+      }
+    }
+
     $("meta-prompt").textContent = `Prompt: ${cur.prompt}`;
     const lStr = (cur.loras || []).map((l) => `${l.file.replace(".safetensors", "")}(${Number(l.weight).toFixed(2)})`).join(" · ");
     $("meta-loras").textContent = `LoRAs: ${lStr || "无"}`;
 
-    const histKey = state.history.map((h) => h.id).join(",") + "|" + cur.id;
+    const histKey = `${state.historyDateFilter}|${cur.id}|` + filteredHistory.map((h) => h.id).join(",");
     if (state.lastHistRenderKey !== histKey) {
       state.lastHistRenderKey = histKey;
-      $("history-strip").innerHTML = state.history.map((h) => {
+      const dateEntries = Array.from(dateGroups.entries()).sort((a, b) => b[0].localeCompare(a[0]));
+      const dateBar = $("history-date-bar");
+      if (dateBar) {
+        const pills = [
+          `<button type="button" data-hdate="all" class="date-pill ${state.historyDateFilter === "all" ? "active" : ""}">全部 (${state.history.length})</button>`,
+          ...dateEntries.map(([dk, cnt]) => `<button type="button" data-hdate="${escapeAttr(dk)}" class="date-pill ${state.historyDateFilter === dk ? "active" : ""}">${escapeHtml(formatDatePillLabel(dk))} (${cnt})</button>`),
+        ];
+        dateBar.innerHTML = pills.join("");
+        dateBar.querySelectorAll("[data-hdate]").forEach((btn) => {
+          btn.onclick = () => {
+            state.historyDateFilter = btn.dataset.hdate;
+            state.lastHistRenderKey = "";
+            renderStage();
+          };
+        });
+      }
+
+      $("history-strip").innerHTML = filteredHistory.map((h) => {
         const rawUrl = (h.image?.url || "").replace(/([&?])strip=1/g, "");
         const thumbUrl = rawUrl ? `${rawUrl}${rawUrl.includes("?") ? "&" : "?"}thumb=220` : "";
+        const tagSuffix = h.colorGrade ? "·调色" : (h.hiresEnabled ? "·HD" : "");
         return `<button type="button" data-hid="${h.id}" class="hist-thumb ${h.id === cur.id ? "active" : ""}">
           <img src="${thumbUrl}" loading="lazy" decoding="async" alt="" />
-          <div class="text-xs mono truncate" style="margin-top:4px;">${h.workflow.toUpperCase()}${h.hiresEnabled ? "·HD" : ""}</div>
+          <div class="text-xs mono truncate" style="margin-top:4px;">${(h.workflow || "moss").toUpperCase()}${tagSuffix}</div>
           <div class="text-xs mono muted truncate">#${String(h.seed).slice(-5)}</div>
         </button>`;
-      }).join("");
+      }).join("") || `<div class="text-xs muted">该日期下暂无记录</div>`;
       document.querySelectorAll("[data-hid]").forEach((btn) => {
         btn.onclick = () => { state.activeHistoryId = btn.dataset.hid; renderStage(); };
       });
@@ -1176,6 +1680,8 @@
     if (!flag) {
       $("progress-bar").style.width = "0%";
       $("live-badge").classList.add("hidden");
+    } else {
+      $("stage-grade-canvas")?.classList.add("hidden");
     }
     updateStatus("connected");
   }
@@ -1264,6 +1770,9 @@
       renderAnimaTagChrome();
       await loadAnimaTagPage(false);
     } else {
+      if (state.promptMode === "raw" && !state.composition.enabled) {
+        state.mossTarget = "raw_append";
+      }
       await loadMossCatalogIfNeeded();
     }
   }
@@ -1677,7 +2186,8 @@
 
   function renderMossTargetPills() {
     const targetOpts = [
-      ["add_comp", "新增为多人构图角色 (推荐)"],
+      ["raw_append", "追加到合并文本"],
+      ["add_comp", "新增多人构图角色"],
       ["subject", "替换单人主体栏"],
       ["replace_selected", `替换当前构图角色 ${CHAR_LETTERS[state.composition.selectedCharIdx] || "A"}`],
     ];
@@ -1687,6 +2197,25 @@
     document.querySelectorAll("[data-mtgt]").forEach((btn) => {
       btn.onclick = () => { state.mossTarget = btn.dataset.mtgt; renderMossTargetPills(); };
     });
+
+    const densityWrap = $("moss-density-pills");
+    if (densityWrap) {
+      const densityOpts = [
+        ["minimal", "极简 (仅名字)"],
+        ["light", "轻量 (推荐)"],
+        ["full", "完整 (原版全量)"],
+      ];
+      densityWrap.innerHTML = densityOpts.map(([k, lbl]) => `
+        <button type="button" data-mdens="${k}" class="btn btn-sm ${state.mossDensity === k ? "btn-primary" : "btn-ghost"}">${lbl}</button>
+      `).join("");
+      densityWrap.querySelectorAll("[data-mdens]").forEach((btn) => {
+        btn.onclick = () => {
+          state.mossDensity = btn.dataset.mdens;
+          safeStorageSet("forgepad_moss_density", state.mossDensity);
+          renderMossTargetPills();
+        };
+      });
+    }
   }
 
   function renderMossCharShop() {
@@ -1734,9 +2263,12 @@
           <div style="font-weight:700;font-size:13px;" class="truncate">${escapeHtml(it.name)}</div>
           <div class="text-xs muted truncate">${escapeHtml(it.copyright)}</div>
           ${traits ? `<div class="text-xs muted truncate">${escapeHtml(traits)}</div>` : ""}
-          <div class="row-between" style="margin-top:auto;padding-top:6px;">
+          <div class="row-between" style="margin-top:auto;padding-top:6px;gap:4px;">
             <span class="text-xs mono muted">${it.sourceCount ? `${(it.sourceCount / 1000).toFixed(1)}k` : it.kind}</span>
-            <button type="button" data-madd="${escapeAttr(it.id)}" class="btn btn-sm btn-primary">+ 加入</button>
+            <div class="row" style="gap:4px;">
+              <button type="button" data-mcopy="${escapeAttr(it.id)}" class="btn btn-sm btn-ghost">复制</button>
+              <button type="button" data-madd="${escapeAttr(it.id)}" class="btn btn-sm btn-primary">+ 加入</button>
+            </div>
           </div>
         </div>
       </div>`;
@@ -2105,10 +2637,90 @@
 
     $("pmode-structured").onclick = () => { state.promptMode = "structured"; renderPromptComposer(); };
     $("pmode-raw").onclick = () => { state.rawPrompt = compilePromptPreview(); state.promptMode = "raw"; renderPromptComposer(); };
-    $("raw-prompt-input").oninput = (e) => { state.rawPrompt = e.target.value; renderCompiledPreview(); };
+    $("raw-prompt-input").oninput = (e) => { state.rawPrompt = e.target.value; autoGrowTextarea(e.target); renderCompiledPreview(); };
     $("btn-copy-compiled").onclick = () => { navigator.clipboard?.writeText(compilePromptPreview()); toast("已复制提示词"); };
-    $("toggle-neg-btn").onclick = () => { state.negOpen = !state.negOpen; renderNegative(); };
-    $("neg-input").oninput = (e) => { state.neg = e.target.value; renderNegative(); };
+    $("toggle-neg-btn").onclick = () => { state.negOpen = !state.negOpen; renderNegative(); requestAnimationFrame(autoGrowAllPrompts); };
+    $("neg-input").oninput = (e) => { state.neg = e.target.value; autoGrowTextarea(e.target); renderNegative(); };
+
+    // Stage layout toggle & Lightbox
+    applyStageLayout();
+    const toggleSizeBtn = $("btn-toggle-stage-size");
+    if (toggleSizeBtn) {
+      toggleSizeBtn.onclick = () => {
+        state.stageCompact = !state.stageCompact;
+        safeStorageSet("forgepad_stage_compact", state.stageCompact ? "1" : "0");
+        applyStageLayout();
+      };
+    }
+    $("btn-open-lightbox")?.addEventListener("click", openLightbox);
+    $("stage-img")?.addEventListener("click", openLightbox);
+    $("stage-grade-canvas")?.addEventListener("click", openLightbox);
+    $("btn-close-lightbox")?.addEventListener("click", () => $("lightbox-modal").classList.add("hidden"));
+    $("lightbox-modal")?.addEventListener("click", (e) => {
+      if (e.target.id === "lightbox-modal") $("lightbox-modal").classList.add("hidden");
+    });
+    window.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") $("lightbox-modal")?.classList.add("hidden");
+    });
+    window.addEventListener("resize", () => requestAnimationFrame(autoGrowAllPrompts));
+
+    // Inline Non-Destructive Color Grading
+    syncGradeSlidersUI();
+    $("btn-toggle-grade")?.addEventListener("click", async () => {
+      const cur = state.history.find((h) => h.id === state.activeHistoryId) || state.history[0];
+      if (!cur?.image?.url) {
+        toast("请先生成或选中一张图片");
+        return;
+      }
+      state.gradeOpen = !state.gradeOpen;
+      syncGradeSlidersUI();
+      if (state.gradeOpen && state.lastStageUrl) {
+        await loadGradeSourceBitmap(state.lastStageUrl);
+        if (hasActiveGrade()) scheduleGradeRender();
+      } else {
+        updateStageGradeVisibility();
+      }
+    });
+    $("btn-grade-close")?.addEventListener("click", () => {
+      state.gradeOpen = false;
+      syncGradeSlidersUI();
+      updateStageGradeVisibility();
+    });
+    $("btn-grade-reset")?.addEventListener("click", () => {
+      resetGradeState(false);
+      toast("调色参数已重置");
+    });
+    const cmpBtn = $("btn-grade-compare");
+    if (cmpBtn) {
+      const startCmp = () => { state.gradeComparing = true; updateStageGradeVisibility(); };
+      const endCmp = () => { state.gradeComparing = false; updateStageGradeVisibility(); };
+      cmpBtn.addEventListener("pointerdown", startCmp);
+      cmpBtn.addEventListener("pointerup", endCmp);
+      cmpBtn.addEventListener("pointerleave", endCmp);
+      cmpBtn.addEventListener("pointercancel", endCmp);
+    }
+    document.querySelectorAll("[data-gkey]").forEach((sl) => {
+      sl.oninput = () => {
+        const k = sl.dataset.gkey;
+        const v = Number(sl.value);
+        state.gradeParams[k] = v;
+        const out = $(`gval-${k}`);
+        if (out) out.textContent = v > 0 ? `+${v}` : String(v);
+        scheduleGradeRender();
+      };
+    });
+    document.querySelectorAll("[data-gpreset]").forEach((btn) => {
+      btn.onclick = async () => {
+        const preset = GRADE_PRESETS[btn.dataset.gpreset];
+        if (!preset) return;
+        state.gradeParams = { ...GRADE_DEFAULT, ...preset };
+        syncGradeSlidersUI();
+        if (state.lastStageUrl) await loadGradeSourceBitmap(state.lastStageUrl);
+        scheduleGradeRender();
+      };
+    });
+    $("btn-grade-download")?.addEventListener("click", () => runColorGradeExport(false));
+    $("btn-grade-save")?.addEventListener("click", () => runColorGradeExport(true));
 
     // Composition
     $("comp-toggle").onchange = (e) => {
@@ -2227,8 +2839,14 @@
       const cur = state.history.find((h) => h.id === state.activeHistoryId) || state.history[0];
       if (!cur) return;
       state.workflow = cur.workflow;
-      state.promptMode = "raw";
-      state.rawPrompt = cur.prompt;
+      if (cur.promptMode === "structured" && cur.fields && typeof cur.fields === "object") {
+        state.promptMode = "structured";
+        if (cur.workflow === "anima") state.animaFields = { ...state.animaFields, ...cur.fields };
+        else state.mossFields = { ...state.mossFields, ...cur.fields };
+      } else {
+        state.promptMode = "raw";
+        state.rawPrompt = cur.prompt || "";
+      }
       state.neg = cur.negative || "";
       state.width = cur.width;
       state.height = cur.height;
@@ -2323,18 +2941,37 @@
         }).catch(() => {});
         return;
       }
+      const copyBtn = e.target.closest("[data-mcopy]");
+      if (copyBtn) {
+        const it = state.mossItems.find((x) => x.id === copyBtn.dataset.mcopy);
+        if (!it) return;
+        const text = buildMossCharPrompt(it, state.mossDensity);
+        navigator.clipboard?.writeText(text);
+        toast(`已复制角色词：${text.slice(0, 48)}${text.length > 48 ? "..." : ""}`);
+        return;
+      }
       const addBtn = e.target.closest("[data-madd]");
       if (addBtn) {
         const it = state.mossItems.find((x) => x.id === addBtn.dataset.madd);
         if (!it) return;
-        const text = it.copyPrompt || `${it.name} from ${it.copyright}`;
+        const text = buildMossCharPrompt(it, state.mossDensity);
         if (it.kind === "style") {
-          state.mossFields.style = state.mossFields.style ? `${state.mossFields.style}, ${text}` : text;
+          if (state.promptMode === "raw") {
+            state.rawPrompt = state.rawPrompt.trim() ? `${state.rawPrompt.trim()}, ${text}` : text;
+          } else {
+            state.mossFields.style = state.mossFields.style ? `${state.mossFields.style}, ${text}` : text;
+          }
           renderPromptComposer();
-          toast(`已将画风「${it.name}」加入 MOSS 画风栏`);
+          toast(`已将画风「${it.name}」加入提示词`);
           return;
         }
-        if (state.mossTarget === "subject") {
+        if (state.mossTarget === "raw_append") {
+          const curRaw = state.promptMode === "raw" ? state.rawPrompt : compilePromptPreview();
+          state.promptMode = "raw";
+          state.rawPrompt = curRaw.trim() ? `${curRaw.trim()}\n${text}` : text;
+          renderPromptComposer();
+          toast(`已将「${it.name}」追加到合并文本`);
+        } else if (state.mossTarget === "subject") {
           state.mossFields.subject = text;
           state.composition.enabled = false;
           renderPromptComposer();

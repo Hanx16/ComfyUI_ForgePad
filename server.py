@@ -20,6 +20,11 @@ from aiohttp import web
 from PIL import Image, PngImagePlugin
 
 try:
+    import numpy as np
+except Exception:
+    np = None  # type: ignore
+
+try:
     import yaml  # type: ignore
 except Exception:
     yaml = None
@@ -86,6 +91,8 @@ MOSS_THUMB_CACHE = DATA_DIR / "moss_thumbs"
 MOSS_THUMB_CACHE.mkdir(parents=True, exist_ok=True)
 LOCAL_THUMB_CACHE = DATA_DIR / "local_thumbs"
 LOCAL_THUMB_CACHE.mkdir(parents=True, exist_ok=True)
+GRADED_DIR = DATA_DIR / "graded"
+GRADED_DIR.mkdir(parents=True, exist_ok=True)
 HF_DATASET_BASE = str(CFG.get("hf_mirror", "https://huggingface.co")).rstrip("/") + "/datasets/hide1/MOSS-Image-Character-Catalog/resolve/main"
 HF_FALLBACK_BASES = []
 for _b in (str(CFG.get("hf_mirror", "")).rstrip("/"), "https://hf-mirror.com", "https://huggingface.co"):
@@ -146,6 +153,119 @@ def make_webp_thumb_bytes(raw_bytes: bytes, max_dim: int = 240) -> bytes:
         img.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
         out = io.BytesIO()
         img.save(out, format="WEBP", quality=82, method=4)
+        return out.getvalue()
+
+
+def normalize_color_grade_params(raw: dict[str, Any] | None) -> dict[str, float]:
+    src = raw or {}
+
+    def _clamp(key: str, lo: float, hi: float) -> float:
+        try:
+            v = float(src.get(key, 0))
+        except (TypeError, ValueError):
+            v = 0.0
+        return round(max(lo, min(hi, v)), 1)
+
+    return {
+        "highlights": _clamp("highlights", -100.0, 100.0),
+        "shadows": _clamp("shadows", -100.0, 100.0),
+        "brightness": _clamp("brightness", -50.0, 50.0),
+        "contrast": _clamp("contrast", -50.0, 50.0),
+        "warmth": _clamp("warmth", -50.0, 50.0),
+        "saturation": _clamp("saturation", -100.0, 100.0),
+        "vibrance": _clamp("vibrance", -100.0, 100.0),
+    }
+
+
+def apply_color_grade_bytes(raw_bytes: bytes, params: dict[str, Any], strip_meta: bool = True) -> bytes:
+    """Apply full-resolution non-destructive color grading matching the browser preview canvas."""
+    p = normalize_color_grade_params(params)
+    with Image.open(io.BytesIO(raw_bytes)) as img:
+        has_alpha = img.mode in ("RGBA", "LA")
+        rgba = img.convert("RGBA") if has_alpha else img.convert("RGB")
+        if np is None:
+            out = io.BytesIO()
+            rgba.save(out, format="PNG")
+            return out.getvalue()
+
+        arr = np.asarray(rgba, dtype=np.float32) / 255.0
+        rgb = arr[..., :3].copy()
+        alpha = arr[..., 3:4] if has_alpha else None
+
+        highlights = p["highlights"]
+        shadows = p["shadows"]
+        brightness = p["brightness"]
+        contrast = p["contrast"]
+        warmth = p["warmth"]
+        saturation = p["saturation"]
+        vibrance = p["vibrance"]
+
+        # 1. Highlights & Shadows (luminance-masked smoothstep roll-off)
+        if highlights != 0.0 or shadows != 0.0:
+            lum = 0.2126 * rgb[..., 0] + 0.7152 * rgb[..., 1] + 0.0722 * rgb[..., 2]
+            if highlights != 0.0:
+                ht = np.clip((lum - 0.45) / 0.55, 0.0, 1.0)
+                hm = (ht * ht * (3.0 - 2.0 * ht))[..., None]
+                if highlights < 0.0:
+                    rgb = rgb * (1.0 + (highlights / 100.0) * 0.48 * hm)
+                else:
+                    rgb = rgb + (1.0 - rgb) * ((highlights / 100.0) * 0.42 * hm)
+            if shadows != 0.0:
+                st = np.clip((0.55 - lum) / 0.55, 0.0, 1.0)
+                sm = (st * st * (3.0 - 2.0 * st))[..., None]
+                if shadows > 0.0:
+                    rgb = rgb + (1.0 - rgb) * ((shadows / 100.0) * 0.38 * sm)
+                else:
+                    rgb = rgb * (1.0 + (shadows / 100.0) * 0.45 * sm)
+
+        # 2. Photographic exposure brightness
+        if brightness != 0.0:
+            mul = float(2.0 ** (brightness / 65.0))
+            rgb = rgb * mul
+
+        # 3. Contrast around 0.5 pivot
+        if contrast != 0.0:
+            cf = 1.0 + (contrast / 50.0) * 0.55
+            rgb = (rgb - 0.5) * cf + 0.5
+
+        # 4. Warmth (Kelvin warm/cool shift)
+        if warmth != 0.0:
+            w = (warmth / 100.0) * 0.24
+            rgb[..., 0] *= 1.0 + w
+            rgb[..., 1] *= 1.0 + w * 0.15
+            rgb[..., 2] *= 1.0 - w
+
+        # 5. Saturation & skin-safe Vibrance
+        if saturation != 0.0 or vibrance != 0.0:
+            lum = (0.2126 * rgb[..., 0] + 0.7152 * rgb[..., 1] + 0.0722 * rgb[..., 2])[..., None]
+            if saturation != 0.0:
+                sf = 1.0 + saturation / 100.0
+                rgb = lum + (rgb - lum) * sf
+            if vibrance != 0.0:
+                rgb_c = np.clip(rgb, 0.0, 1.0)
+                mx = np.max(rgb_c, axis=-1, keepdims=True)
+                mn = np.min(rgb_c, axis=-1, keepdims=True)
+                sat = mx - mn
+                lum2 = (0.2126 * rgb[..., 0] + 0.7152 * rgb[..., 1] + 0.0722 * rgb[..., 2])[..., None]
+                if vibrance > 0.0:
+                    vf = 1.0 + (vibrance / 100.0) * (1.0 - sat) * 0.85
+                else:
+                    vf = 1.0 + (vibrance / 100.0) * (0.35 + 0.65 * sat)
+                rgb = lum2 + (rgb - lum2) * vf
+
+        rgb_u8 = np.clip(np.rint(rgb * 255.0), 0, 255).astype(np.uint8)
+        if has_alpha and alpha is not None:
+            a_u8 = np.clip(np.rint(alpha * 255.0), 0, 255).astype(np.uint8)
+            out_arr = np.concatenate([rgb_u8, a_u8], axis=-1)
+            out_img = Image.fromarray(out_arr, mode="RGBA")
+        else:
+            out_img = Image.fromarray(rgb_u8, mode="RGB")
+
+        out = io.BytesIO()
+        if strip_meta:
+            out_img.save(out, format="PNG", pnginfo=PngImagePlugin.PngInfo(), optimize=False)
+        else:
+            out_img.save(out, format="PNG", optimize=False)
         return out.getvalue()
 
 
@@ -538,7 +658,7 @@ async def handle_bootstrap(request: web.Request) -> web.Response:
             "presets": presets,
             "favorites": favorites,
             "mossFavorites": moss_favorites,
-            "history": history[:40],
+            "history": history[:250],
             "tagStats": TAG_INDEX.stats(),
             "mossCatalogStats": {
                 "loaded": MOSS_CATALOG.loaded,
@@ -922,6 +1042,9 @@ async def handle_generate(request: web.Request) -> web.Response:
     meta["promptId"] = pid
     meta["startedAt"] = time.time()
     meta["stripMetadata"] = bool(body.get("stripMetadata", True))
+    meta["promptMode"] = str(body.get("promptMode", "structured"))
+    if isinstance(body.get("fields"), dict):
+        meta["fields"] = body.get("fields")
     PENDING_META[pid] = meta
     return web.json_response({"ok": True, "promptId": pid, "meta": meta})
 
@@ -1034,10 +1157,124 @@ async def handle_history_item(request: web.Request) -> web.Response:
         history = load_json_file(HISTORY_FILE, [])
         history = [h for h in history if h.get("id") != pid]
         history.insert(0, record)
-        save_json_file(HISTORY_FILE, history[:60])
+        save_json_file(HISTORY_FILE, history[:500])
         return web.json_response({"ready": True, "record": record})
 
     return web.json_response({"ready": True, "images": images})
+
+
+async def _load_source_image_bytes(
+    session: aiohttp.ClientSession,
+    filename: str,
+    subfolder: str,
+    img_type: str,
+) -> bytes | None:
+    if not filename or ".." in filename or ".." in subfolder:
+        return None
+    if img_type == "graded":
+        target = (GRADED_DIR / Path(filename).name).resolve()
+        if target.is_relative_to(GRADED_DIR.resolve()) and target.is_file():
+            return await asyncio.to_thread(target.read_bytes)
+        return None
+    if COMFY_ROOT and img_type in ("output", "input", "temp"):
+        root = (COMFY_ROOT / img_type).resolve()
+        target = (root / subfolder / filename).resolve()
+        if target.is_relative_to(root) and target.is_file():
+            return await asyncio.to_thread(target.read_bytes)
+    try:
+        qs = urllib.parse.urlencode({"filename": filename, "subfolder": subfolder, "type": img_type})
+        async with session.get(f"{COMFY_HTTP}/view?{qs}", timeout=aiohttp.ClientTimeout(total=15)) as resp:
+            if resp.status == 200:
+                return await resp.read()
+    except Exception:
+        pass
+    return None
+
+
+async def handle_color_grade(request: web.Request) -> web.StreamResponse:
+    body = await request.json()
+    filename = str(body.get("filename") or "").strip()
+    subfolder = str(body.get("subfolder") or "").strip()
+    img_type = str(body.get("type") or "output").strip()
+    source_hist_id = str(body.get("sourceHistoryId") or "").strip()
+    strip_flag = bool(body.get("stripMetadata", True))
+    save_to_history = bool(body.get("saveToHistory", False))
+    params = normalize_color_grade_params(body.get("params"))
+
+    if not filename or ".." in filename or ".." in subfolder:
+        return web.json_response({"error": "无效的源图路径"}, status=400)
+
+    session: aiohttp.ClientSession = request.app["http"]
+    raw_bytes = await _load_source_image_bytes(session, filename, subfolder, img_type)
+    if not raw_bytes:
+        return web.json_response({"error": f"无法读取源图：{filename}"}, status=404)
+
+    graded_bytes = await asyncio.to_thread(apply_color_grade_bytes, raw_bytes, params, strip_flag)
+    stem = Path(filename).stem
+    ts_tag = time.strftime("%H%M%S")
+
+    if not save_to_history:
+        dl_name = f"{stem}_graded.png"
+        return web.Response(
+            body=graded_bytes,
+            content_type="image/png",
+            headers={
+                "Content-Disposition": f'attachment; filename="{dl_name}"',
+                "Cache-Control": "no-store",
+            },
+        )
+
+    new_filename = f"{stem}_grade_{ts_tag}.png"
+    out_subfolder = subfolder or "ForgePad"
+    out_type = "output"
+
+    if COMFY_ROOT:
+        out_root = (COMFY_ROOT / "output").resolve()
+        dest_dir = (out_root / out_subfolder).resolve()
+        if not dest_dir.is_relative_to(out_root):
+            return web.json_response({"error": "非法输出目录"}, status=400)
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        dest_path = dest_dir / new_filename
+    else:
+        out_type = "graded"
+        out_subfolder = ""
+        dest_path = GRADED_DIR / new_filename
+
+    await asyncio.to_thread(dest_path.write_bytes, graded_bytes)
+
+    qs = urllib.parse.urlencode({"filename": new_filename, "subfolder": out_subfolder, "type": out_type})
+    img_url = f"/api/image?{qs}" + ("&strip=1" if strip_flag else "")
+
+    history = load_json_file(HISTORY_FILE, [])
+    base_rec = next(
+        (
+            h
+            for h in history
+            if (source_hist_id and h.get("id") == source_hist_id)
+            or (h.get("image", {}).get("filename") == filename)
+        ),
+        None,
+    )
+    now_ts = int(time.time())
+    rec_id = f"grade-{now_ts}-{hashlib.sha1(new_filename.encode()).hexdigest()[:6]}"
+    new_record: dict[str, Any] = {
+        **(base_rec or {}),
+        "id": rec_id,
+        "elapsed": "调色",
+        "image": {
+            "filename": new_filename,
+            "subfolder": out_subfolder,
+            "type": out_type,
+            "url": img_url,
+        },
+        "metadataStripped": strip_flag,
+        "colorGrade": params,
+        "gradedFrom": filename,
+        "createdAt": now_ts,
+    }
+    history.insert(0, new_record)
+    save_json_file(HISTORY_FILE, history[:500])
+    return web.json_response({"ok": True, "record": new_record})
 
 
 async def handle_image_proxy(request: web.Request) -> web.StreamResponse:
@@ -1055,27 +1292,30 @@ async def handle_image_proxy(request: web.Request) -> web.StreamResponse:
         if cached.is_file():
             return web.FileResponse(cached, headers={"Cache-Control": "public, max-age=604800"})
 
-    session: aiohttp.ClientSession = request.app["http"]
-    async with session.get(f"{COMFY_HTTP}/view?{qs}") as resp:
-        if resp.status >= 400:
-            raise web.HTTPNotFound()
-        data = await resp.read()
-        ctype = resp.headers.get("Content-Type", "image/png")
-        if thumb_dim.isdigit():
-            dim = max(96, min(480, int(thumb_dim)))
-            key = hashlib.sha1(f"img:{qs}:{dim}".encode()).hexdigest()
-            cached = LOCAL_THUMB_CACHE / f"{key}.webp"
-            wb = await asyncio.to_thread(make_webp_thumb_bytes, data, dim)
-            await asyncio.to_thread(cached.write_bytes, wb)
-            return web.Response(body=wb, content_type="image/webp", headers={"Cache-Control": "public, max-age=604800"})
-        if request.query.get("strip") == "1":
-            data = await asyncio.to_thread(strip_png_metadata_bytes, data)
-            ctype = "image/png"
-        headers = {"Cache-Control": "public, max-age=86400"}
-        if request.query.get("download") == "1":
-            fname = request.query.get("filename", "forgepad.png")
-            headers["Content-Disposition"] = f'attachment; filename="{fname}"'
-        return web.Response(body=data, content_type=ctype, headers=headers)
+    data = await _load_source_image_bytes(
+        request.app["http"],
+        params.get("filename", ""),
+        params.get("subfolder", ""),
+        params.get("type", "output"),
+    )
+    if data is None:
+        raise web.HTTPNotFound()
+    ctype = "image/png"
+    if thumb_dim.isdigit():
+        dim = max(96, min(480, int(thumb_dim)))
+        key = hashlib.sha1(f"img:{qs}:{dim}".encode()).hexdigest()
+        cached = LOCAL_THUMB_CACHE / f"{key}.webp"
+        wb = await asyncio.to_thread(make_webp_thumb_bytes, data, dim)
+        await asyncio.to_thread(cached.write_bytes, wb)
+        return web.Response(body=wb, content_type="image/webp", headers={"Cache-Control": "public, max-age=604800"})
+    if request.query.get("strip") == "1":
+        data = await asyncio.to_thread(strip_png_metadata_bytes, data)
+        ctype = "image/png"
+    headers = {"Cache-Control": "public, max-age=86400"}
+    if request.query.get("download") == "1":
+        fname = request.query.get("filename", "forgepad.png")
+        headers["Content-Disposition"] = f'attachment; filename="{fname}"'
+    return web.Response(body=data, content_type=ctype, headers=headers)
 
 
 async def handle_ws_proxy(request: web.Request) -> web.WebSocketResponse:
@@ -1202,6 +1442,7 @@ def create_app() -> web.Application:
     app.router.add_post("/api/preprocess", handle_preprocess)
     app.router.add_post("/api/generate", handle_generate)
     app.router.add_post("/api/repaint-character", handle_repaint_character)
+    app.router.add_post("/api/color-grade", handle_color_grade)
     app.router.add_post("/api/interrupt", handle_interrupt)
     app.router.add_get("/api/history/{prompt_id}", handle_history_item)
     app.router.add_get("/api/image", handle_image_proxy)

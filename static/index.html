@@ -7,7 +7,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="ForgePad" />
   <title>ForgePad — ComfyUI 移动端抽卡工作台</title>
-  <link rel="stylesheet" href="/static/styles.css?v=5" />
+  <link rel="stylesheet" href="/static/styles.css?v=8" />
 </head>
 <body>
   <!-- Header -->
@@ -114,7 +114,7 @@
           <div id="structured-fields" style="display:flex;flex-direction:column;gap:8px;"></div>
 
           <div id="raw-prompt-wrap" class="hidden">
-            <textarea id="raw-prompt-input" rows="5" placeholder="自由输入完整提示词..."></textarea>
+            <textarea id="raw-prompt-input" class="auto-grow" rows="4" placeholder="自由输入完整提示词..."></textarea>
           </div>
 
           <div class="sub-box">
@@ -135,7 +135,7 @@
               <span id="neg-chevron">▾</span>
             </button>
             <div id="neg-wrapper" style="margin-top:8px;display:flex;flex-direction:column;gap:6px;">
-              <textarea id="neg-input" rows="2" placeholder="可选：输入要压制的元素..."></textarea>
+              <textarea id="neg-input" class="auto-grow" rows="2" placeholder="可选：输入要压制的元素..."></textarea>
               <div id="neg-quick-chips" class="row-wrap"></div>
             </div>
           </div>
@@ -345,12 +345,16 @@
         </div>
 
         <div class="card">
-          <div class="row-between text-xs">
+          <div class="row-between text-xs" style="flex-wrap:wrap;gap:6px;">
             <div class="row">
               <span id="stage-mode-badge" class="pill">成图预览</span>
               <span id="stage-dim-badge" class="mono muted">-</span>
             </div>
-            <span id="stage-time-badge" class="mono muted"></span>
+            <div class="row" style="gap:6px;">
+              <span id="stage-time-badge" class="mono muted"></span>
+              <button id="btn-toggle-stage-size" type="button" class="btn btn-sm btn-ghost" title="缩小预览区以放大提示词编写区">缩小预览</button>
+              <button id="btn-open-lightbox" type="button" class="btn btn-sm btn-ghost hidden" title="全屏查看大图">放大看图</button>
+            </div>
           </div>
 
           <div class="stage-canvas">
@@ -359,6 +363,7 @@
               <span id="live-badge-text" class="mono">LIVE 实时预览</span>
             </div>
             <img id="stage-img" class="hidden" alt="Preview" />
+            <canvas id="stage-grade-canvas" class="hidden"></canvas>
             <div id="stage-placeholder" class="muted text-sm" style="text-align:center;padding:24px;">
               配置好提示词与参数后，点击上方「生成 1 张图像」即可开始抽卡
             </div>
@@ -370,6 +375,7 @@
               <button id="btn-lock-preview-seed" type="button" class="btn btn-sm btn-secondary">锁定种子</button>
               <button id="btn-send-hires" type="button" class="btn btn-sm btn-secondary">同种子高清重绘</button>
               <button id="btn-open-repaint" type="button" class="btn btn-sm btn-secondary">单人局部重绘</button>
+              <button id="btn-toggle-grade" type="button" class="btn btn-sm btn-secondary">调色</button>
             </div>
             <div class="row" style="gap:8px;flex-wrap:wrap;">
               <label class="row text-xs muted" style="cursor:pointer;gap:5px;" title="无损清除 PNG 内的 prompt 与 workflow 元数据，防泄露提示词与工作流">
@@ -380,8 +386,64 @@
             </div>
           </div>
 
+          <!-- Inline Non-Destructive Color Grading Panel -->
+          <div id="grade-panel" class="grade-panel hidden">
+            <div class="row-between" style="flex-wrap:wrap;gap:6px;">
+              <span class="text-xs" style="font-weight:700;">色彩微调（实时无损预览）</span>
+              <div class="row" style="gap:6px;">
+                <button id="btn-grade-compare" type="button" class="btn btn-sm btn-ghost">按住对比原图</button>
+                <button id="btn-grade-reset" type="button" class="btn btn-sm btn-ghost">重置</button>
+                <button id="btn-grade-close" type="button" class="btn btn-sm btn-ghost">收起</button>
+              </div>
+            </div>
+            <div id="grade-presets" class="row-wrap">
+              <button type="button" data-gpreset="anti_overexp" class="btn btn-sm btn-ghost">压高光防过曝</button>
+              <button type="button" data-gpreset="soft_desat" class="btn btn-sm btn-ghost">降饱和柔光</button>
+              <button type="button" data-gpreset="filmic_muted" class="btn btn-sm btn-ghost">电影低饱和</button>
+              <button type="button" data-gpreset="bright_clear" class="btn btn-sm btn-ghost">提亮通透</button>
+            </div>
+            <div class="grade-grid text-xs">
+              <div class="grade-row">
+                <div class="row-between"><span class="muted">高光 (压过曝)</span><span id="gval-highlights" class="mono">0</span></div>
+                <input type="range" data-gkey="highlights" min="-100" max="100" step="1" value="0" />
+              </div>
+              <div class="grade-row">
+                <div class="row-between"><span class="muted">阴影 (提暗部)</span><span id="gval-shadows" class="mono">0</span></div>
+                <input type="range" data-gkey="shadows" min="-100" max="100" step="1" value="0" />
+              </div>
+              <div class="grade-row">
+                <div class="row-between"><span class="muted">饱和度</span><span id="gval-saturation" class="mono">0</span></div>
+                <input type="range" data-gkey="saturation" min="-100" max="100" step="1" value="0" />
+              </div>
+              <div class="grade-row">
+                <div class="row-between"><span class="muted">自然饱和度</span><span id="gval-vibrance" class="mono">0</span></div>
+                <input type="range" data-gkey="vibrance" min="-100" max="100" step="1" value="0" />
+              </div>
+              <div class="grade-row">
+                <div class="row-between"><span class="muted">亮度</span><span id="gval-brightness" class="mono">0</span></div>
+                <input type="range" data-gkey="brightness" min="-50" max="50" step="1" value="0" />
+              </div>
+              <div class="grade-row">
+                <div class="row-between"><span class="muted">对比度</span><span id="gval-contrast" class="mono">0</span></div>
+                <input type="range" data-gkey="contrast" min="-50" max="50" step="1" value="0" />
+              </div>
+              <div class="grade-row">
+                <div class="row-between"><span class="muted">色温 (冷↔暖)</span><span id="gval-warmth" class="mono">0</span></div>
+                <input type="range" data-gkey="warmth" min="-50" max="50" step="1" value="0" />
+              </div>
+            </div>
+            <div class="row-between" style="flex-wrap:wrap;gap:6px;padding-top:4px;border-top:1px solid var(--border-soft);">
+              <span class="text-xs muted">保存时按原始分辨率无损输出</span>
+              <div class="row" style="gap:6px;">
+                <button id="btn-grade-download" type="button" class="btn btn-sm btn-secondary">下载调色图</button>
+                <button id="btn-grade-save" type="button" class="btn btn-sm btn-primary">另存到历史记录</button>
+              </div>
+            </div>
+          </div>
+
           <div id="meta-panel" class="sub-box text-xs hidden">
             <div id="meta-badges" class="row-wrap mono"></div>
+            <div id="meta-grade" class="mono hidden" style="color:var(--link);word-break:break-word;"></div>
             <div id="meta-prompt" class="muted" style="word-break:break-word;"></div>
             <div id="meta-loras" class="mono muted" style="word-break:break-word;"></div>
           </div>
@@ -392,6 +454,7 @@
             <span class="card-title">近期抽卡记录</span>
             <span id="history-count-label" class="text-xs mono muted">0 张</span>
           </div>
+          <div id="history-date-bar" class="h-scroll"></div>
           <div id="history-strip" class="h-scroll"></div>
         </div>
       </section>
@@ -471,9 +534,15 @@
         </select>
       </div>
       <div class="row-between" style="flex-wrap:wrap;gap:8px;">
-        <div class="row-wrap text-xs">
-          <span class="muted" style="font-weight:600;">点击角色写入：</span>
-          <div id="moss-target-pills" class="row-wrap"></div>
+        <div class="row-wrap text-xs" style="gap:10px;">
+          <div class="row-wrap">
+            <span class="muted" style="font-weight:600;">点击角色写入：</span>
+            <div id="moss-target-pills" class="row-wrap"></div>
+          </div>
+          <div class="row-wrap">
+            <span class="muted" style="font-weight:600;">注入粒度：</span>
+            <div id="moss-density-pills" class="row-wrap"></div>
+          </div>
         </div>
         <div class="row" style="gap:8px;">
           <span id="moss-catalog-total-badge" class="pill mono">本地角色库</span>
@@ -619,12 +688,21 @@
     </div>
   </div>
 
+  <!-- Fullscreen Image Lightbox -->
+  <div id="lightbox-modal" class="lightbox-backdrop hidden">
+    <img id="lightbox-img" alt="Fullscreen Preview" />
+    <div class="row" style="gap:10px;">
+      <span id="lightbox-caption" class="text-xs mono" style="color:#d1d5db;"></span>
+      <button id="btn-close-lightbox" type="button" class="btn btn-sm btn-secondary">关闭 (Esc)</button>
+    </div>
+  </div>
+
   <!-- Hidden file input for ControlNet reference image upload -->
   <input id="cn-file-input" type="file" accept="image/*" class="hidden" />
 
   <!-- Toast -->
   <div id="toast" class="toast hidden"></div>
 
-  <script charset="utf-8" src="/static/app.js?v=7"></script>
+  <script charset="utf-8" src="/static/app.js?v=8"></script>
 </body>
 </html>
