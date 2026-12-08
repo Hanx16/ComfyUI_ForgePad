@@ -1547,20 +1547,30 @@
     $("mtab-count").textContent = state.history.length;
 
     const dateGroups = new Map();
+    let favCount = 0;
     for (const h of state.history) {
+      if (h.favorite) favCount += 1;
       const dk = formatLocalDateKey(h.createdAt);
       dateGroups.set(dk, (dateGroups.get(dk) || 0) + 1);
     }
-    if (state.historyDateFilter !== "all" && !dateGroups.has(state.historyDateFilter)) {
+    if (
+      state.historyDateFilter !== "all" &&
+      state.historyDateFilter !== "favorites" &&
+      !dateGroups.has(state.historyDateFilter)
+    ) {
       state.historyDateFilter = "all";
     }
     const filteredHistory = state.historyDateFilter === "all"
       ? state.history
-      : state.history.filter((h) => formatLocalDateKey(h.createdAt) === state.historyDateFilter);
+      : state.historyDateFilter === "favorites"
+        ? state.history.filter((h) => Boolean(h.favorite))
+        : state.history.filter((h) => formatLocalDateKey(h.createdAt) === state.historyDateFilter);
 
     $("history-count-label").textContent = state.historyDateFilter === "all"
-      ? `${state.history.length} 张`
-      : `${filteredHistory.length} / ${state.history.length} 张`;
+      ? `${state.history.length} 张${favCount ? ` · 收藏 ${favCount}` : ""}`
+      : state.historyDateFilter === "favorites"
+        ? `成图收藏 ${filteredHistory.length} 张（永久保留）`
+        : `${filteredHistory.length} / ${state.history.length} 张`;
 
     const cur = state.history.find((h) => h.id === state.activeHistoryId) || filteredHistory[0] || state.history[0];
     if (!cur) {
@@ -1570,6 +1580,14 @@
       $("history-date-bar").innerHTML = "";
       $("history-strip").innerHTML = `<div class="text-xs muted">暂无出图记录</div>`;
       return;
+    }
+
+    const favBtn = $("btn-toggle-hist-fav");
+    if (favBtn) {
+      const isFav = Boolean(cur.favorite);
+      favBtn.textContent = isFav ? "★ 已收藏成图" : "☆ 收藏成图";
+      favBtn.classList.toggle("btn-primary", isFav);
+      favBtn.classList.toggle("btn-secondary", !isFav);
     }
 
     if (!state.isGenerating && cur.image?.url) {
@@ -1615,6 +1633,7 @@
     ];
     if (cur.controlnet?.length) badges.push(`CN: ${cur.controlnet.join("+")}`);
     if (cur.colorGrade) badges.push("已调色");
+    if (cur.favorite) badges.push("★ 成图收藏");
     $("meta-badges").innerHTML = badges.filter(Boolean).map((b) => `<span class="pill">${escapeHtml(b)}</span>`).join("");
 
     const gradeEl = $("meta-grade");
@@ -1633,7 +1652,7 @@
     const lStr = (cur.loras || []).map((l) => `${l.file.replace(".safetensors", "")}(${Number(l.weight).toFixed(2)})`).join(" · ");
     $("meta-loras").textContent = `LoRAs: ${lStr || "无"}`;
 
-    const histKey = `${state.historyDateFilter}|${cur.id}|` + filteredHistory.map((h) => h.id).join(",");
+    const histKey = `${state.historyDateFilter}|${cur.id}|${favCount}|` + filteredHistory.map((h) => `${h.id}:${h.favorite ? 1 : 0}`).join(",");
     if (state.lastHistRenderKey !== histKey) {
       state.lastHistRenderKey = histKey;
       const dateEntries = Array.from(dateGroups.entries()).sort((a, b) => b[0].localeCompare(a[0]));
@@ -1641,6 +1660,7 @@
       if (dateBar) {
         const pills = [
           `<button type="button" data-hdate="all" class="date-pill ${state.historyDateFilter === "all" ? "active" : ""}">全部 (${state.history.length})</button>`,
+          `<button type="button" data-hdate="favorites" class="date-pill ${state.historyDateFilter === "favorites" ? "active" : ""}">★ 成图收藏 (${favCount})</button>`,
           ...dateEntries.map(([dk, cnt]) => `<button type="button" data-hdate="${escapeAttr(dk)}" class="date-pill ${state.historyDateFilter === dk ? "active" : ""}">${escapeHtml(formatDatePillLabel(dk))} (${cnt})</button>`),
         ];
         dateBar.innerHTML = pills.join("");
@@ -1658,11 +1678,12 @@
         const thumbUrl = rawUrl ? `${rawUrl}${rawUrl.includes("?") ? "&" : "?"}thumb=220` : "";
         const tagSuffix = h.colorGrade ? "·调色" : (h.hiresEnabled ? "·HD" : "");
         return `<button type="button" data-hid="${h.id}" class="hist-thumb ${h.id === cur.id ? "active" : ""}">
+          ${h.favorite ? `<span class="hist-fav-badge">★</span>` : ""}
           <img src="${thumbUrl}" loading="lazy" decoding="async" alt="" />
           <div class="text-xs mono truncate" style="margin-top:4px;">${(h.workflow || "moss").toUpperCase()}${tagSuffix}</div>
           <div class="text-xs mono muted truncate">#${String(h.seed).slice(-5)}</div>
         </button>`;
-      }).join("") || `<div class="text-xs muted">该日期下暂无记录</div>`;
+      }).join("") || `<div class="text-xs muted">${state.historyDateFilter === "favorites" ? "暂无收藏的成图，点预览下方「☆ 收藏成图」即可永久保存" : "该日期下暂无记录"}</div>`;
       document.querySelectorAll("[data-hid]").forEach((btn) => {
         btn.onclick = () => { state.activeHistoryId = btn.dataset.hid; renderStage(); };
       });
@@ -2721,6 +2742,24 @@
     });
     $("btn-grade-download")?.addEventListener("click", () => runColorGradeExport(false));
     $("btn-grade-save")?.addEventListener("click", () => runColorGradeExport(true));
+    $("btn-toggle-hist-fav")?.addEventListener("click", async () => {
+      const cur = state.history.find((h) => h.id === state.activeHistoryId) || state.history[0];
+      if (!cur) return;
+      const nextFav = !Boolean(cur.favorite);
+      try {
+        await api(`/api/history/${encodeURIComponent(cur.id)}/favorite`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ favorite: nextFav }),
+        });
+        cur.favorite = nextFav;
+        state.lastHistRenderKey = "";
+        renderStage();
+        toast(nextFav ? "已加入成图收藏（永久保留，不占 500 条上限）" : "已取消成图收藏");
+      } catch (e) {
+        toast(`收藏操作失败：${e.message}`);
+      }
+    });
 
     // Composition
     $("comp-toggle").onchange = (e) => {

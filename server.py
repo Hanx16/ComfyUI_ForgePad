@@ -127,6 +127,19 @@ def save_json_file(path: Path, data: Any) -> None:
     tmp.replace(path)
 
 
+def prune_history(history: list[dict[str, Any]], max_unstarred: int = 500) -> list[dict[str, Any]]:
+    """Keep all favorited (finished) artworks unconditionally plus up to max_unstarred rolling records."""
+    kept: list[dict[str, Any]] = []
+    unstarred = 0
+    for item in history:
+        if item.get("favorite"):
+            kept.append(item)
+        elif unstarred < max_unstarred:
+            kept.append(item)
+            unstarred += 1
+    return kept
+
+
 def strip_png_metadata_bytes(raw_bytes: bytes) -> bytes:
     """Losslessly re-save image bytes with all PNG text/workflow/EXIF metadata removed."""
     with Image.open(io.BytesIO(raw_bytes)) as img:
@@ -658,7 +671,7 @@ async def handle_bootstrap(request: web.Request) -> web.Response:
             "presets": presets,
             "favorites": favorites,
             "mossFavorites": moss_favorites,
-            "history": history[:250],
+            "history": prune_history(history, max_unstarred=250),
             "tagStats": TAG_INDEX.stats(),
             "mossCatalogStats": {
                 "loaded": MOSS_CATALOG.loaded,
@@ -1157,10 +1170,33 @@ async def handle_history_item(request: web.Request) -> web.Response:
         history = load_json_file(HISTORY_FILE, [])
         history = [h for h in history if h.get("id") != pid]
         history.insert(0, record)
-        save_json_file(HISTORY_FILE, history[:500])
+        save_json_file(HISTORY_FILE, prune_history(history, max_unstarred=500))
         return web.json_response({"ready": True, "record": record})
 
     return web.json_response({"ready": True, "images": images})
+
+
+async def handle_history_favorite(request: web.Request) -> web.Response:
+    record_id = request.match_info["record_id"]
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    history = load_json_file(HISTORY_FILE, [])
+    target = next((h for h in history if str(h.get("id")) == record_id), None)
+    if not target:
+        return web.json_response({"error": "未找到对应的历史记录"}, status=404)
+    if "favorite" in body:
+        new_val = bool(body["favorite"])
+    else:
+        new_val = not bool(target.get("favorite"))
+    target["favorite"] = new_val
+    if new_val:
+        target["favoritedAt"] = int(time.time())
+    else:
+        target.pop("favoritedAt", None)
+    save_json_file(HISTORY_FILE, prune_history(history, max_unstarred=500))
+    return web.json_response({"ok": True, "id": record_id, "favorite": new_val})
 
 
 async def _load_source_image_bytes(
@@ -1270,10 +1306,11 @@ async def handle_color_grade(request: web.Request) -> web.StreamResponse:
         "metadataStripped": strip_flag,
         "colorGrade": params,
         "gradedFrom": filename,
+        "favorite": False,
         "createdAt": now_ts,
     }
     history.insert(0, new_record)
-    save_json_file(HISTORY_FILE, history[:500])
+    save_json_file(HISTORY_FILE, prune_history(history, max_unstarred=500))
     return web.json_response({"ok": True, "record": new_record})
 
 
@@ -1445,6 +1482,7 @@ def create_app() -> web.Application:
     app.router.add_post("/api/color-grade", handle_color_grade)
     app.router.add_post("/api/interrupt", handle_interrupt)
     app.router.add_get("/api/history/{prompt_id}", handle_history_item)
+    app.router.add_post("/api/history/{record_id}/favorite", handle_history_favorite)
     app.router.add_get("/api/image", handle_image_proxy)
     app.router.add_get("/ws/{client_id}", handle_ws_proxy)
 
